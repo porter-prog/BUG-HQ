@@ -1,0 +1,39 @@
+// Общий harness: поднимает собранную игру (vite preview :4173) в headless Chromium.
+import puppeteer from "puppeteer-core";
+import chromium from "@sparticuz/chromium";
+export const KEY = "lowpoly-sonic-emerald-plains-v1";
+export const URL_ = "http://localhost:4173/";
+export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+export async function launch() {
+  const executablePath = await chromium.executablePath();
+  process.env.LD_LIBRARY_PATH = "/tmp/al2023/lib:/tmp";
+  return puppeteer.launch({
+    executablePath, env: { ...process.env, LD_LIBRARY_PATH: "/tmp/al2023/lib:/tmp" },
+    args: [...chromium.args, "--enable-unsafe-swiftshader", "--window-size=320,180"],
+    defaultViewport: { width: 320, height: 180 }, headless: "shell", protocolTimeout: 120000,
+  });
+}
+/** Новая вкладка с заданным сейвом (null = чистый). */
+export async function open(browser, save = null) {
+  const page = await browser.newPage();
+  page.errors = []; page.dialogs = [];
+  page.on("dialog", (d) => { page.dialogs.push(d.message()); d.accept().catch(() => {}); });
+  page.on("pageerror", (e) => page.errors.push(String(e.message)));
+  page.on("console", (m) => { if (m.type() === "error") page.errors.push(m.text().slice(0, 160)); });
+  await page.goto(URL_, { waitUntil: "domcontentloaded" });
+  await page.evaluate((k, s) => { localStorage.clear(); if (s) localStorage.setItem(k, s); }, KEY, save);
+  page.errors.length = 0;
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.waitForFunction(() => window.__qa?.game?.hud || document.body.innerText.includes("Something went wrong"), { timeout: 60000 });
+  await sleep(800);
+  return page;
+}
+export async function play(page) {
+  await page.evaluate(() => [...document.querySelectorAll("button")].find((b) => /ADVENTURE/.test(b.textContent))?.click());
+  await sleep(1200);
+}
+/** Лёгкая графика: под SwiftShader иначе слишком мало кадров. */
+export const lite = (page) => page.evaluate(() => { const g = window.__qa.game; g.save.settings.shadows = false; g.save.settings.scale = 0.3; g.applySettings(); });
+/** Ждём N игровых кадров (а не миллисекунды). */
+export const frames = (page, n) => page.evaluate((k) => new Promise((res) => { const g = window.__qa.game, to = g.frame + k, t0 = Date.now(); const tick = () => (g.frame >= to || Date.now() - t0 > 60000 ? res(g.frame) : setTimeout(tick, 30)); tick(); }), n);
+export const text = (page) => page.evaluate(() => document.body.innerText);

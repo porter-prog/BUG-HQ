@@ -1,0 +1,81 @@
+{
+  "format": "sonic-qa-pack/1",
+  "developer": {
+    "marks": {
+      "B-33": [
+        "paused"
+      ],
+      "B-15": [
+        "paused"
+      ],
+      "B-16": [
+        "paused"
+      ],
+      "B-18": [
+        "paused"
+      ],
+      "B-22": [
+        "done"
+      ],
+      "B-20": [
+        "details"
+      ],
+      "N3-01": [
+        "details"
+      ],
+      "N3-03": [
+        "more",
+        "details"
+      ],
+      "N3-02": [
+        "more",
+        "details"
+      ],
+      "B-35": [
+        "paused"
+      ],
+      "B-34": [
+        "details"
+      ],
+      "B-24": [
+        "details"
+      ],
+      "B-32": [
+        "details"
+      ]
+    },
+    "devSeverity": {
+      "B-18": 1,
+      "B-16": 1,
+      "B-15": 1,
+      "N3-01": 1,
+      "B-34": 4,
+      "N3-02": 4,
+      "B-32": 4,
+      "B-04": 3
+    },
+    "comments": [
+      {
+        "id": "N3-01-my2o7whx",
+        "bugId": "N3-01",
+        "text": "Игрок может чинить любые постройки какие хочет (союз с эггманом) \\Проверить верно ли что не расходуется инструмент",
+        "date": "25.12.2026, 01:30:21"
+      }
+    ],
+    "submitted": [
+      "B-20",
+      "B-22"
+    ],
+    "agents": {
+      "3": {
+        "name": "deepseek-v4.1-flash",
+        "score": 5
+      }
+    },
+    "solutions": {
+      "B-20|1": "reject"
+    },
+    "ignoredAlerts": [],
+    "unset": []
+  }
+}

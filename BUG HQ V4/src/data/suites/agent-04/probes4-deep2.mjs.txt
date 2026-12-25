@@ -1,0 +1,88 @@
+// Агент №4, серия 2: замеры на принудительной частоте кадров (renderer.render отключён, update вызывается ровно N раз в секунду).
+import { launch, open, play, lite, frames, sleep } from "./harness.mjs";
+import { mkdirSync } from "node:fs";
+mkdirSync("/tmp/shots4", { recursive: true });
+const browser = await launch();
+const out = (id, o) => console.log(id.padEnd(6), JSON.stringify(o));
+const fresh = async () => { const p = await open(browser); await play(p); await lite(p); await frames(p, 4); return p; };
+/** Ставит игру на «виртуальный таймер»: ровно fps вызовов update(1/fps) в секунду. Возвращает состояние. */
+const vtimer = (p, fps) => p.evaluate((f) => {
+  const g = window.__qa.game, nap = (ms) => new Promise((r) => setTimeout(r, ms));
+  if (!window.__orig) window.__orig = { update: g.update.bind(g), render: g.render.bind(g) };
+  g.render = () => {}; g.__frames = 0;
+  if (window.__vt) clearInterval(window.__vt);
+  const tick = () => { try { window.__orig.update(Math.min(0.05, 1 / f)); g.__frames++; } catch (e) { window.__lastErr = String(e.message); } };
+  window.__vt = setInterval(tick, 1000 / f); window.__fps = f;
+  return { ok: true, fps: f };
+}, fps);
+
+// ---------- скорость стенда ----------
+let p = await fresh();
+out("RIG", await p.evaluate(async () => { const g = window.__qa.game, nap = (ms) => new Promise((r) => setTimeout(r, ms)); const f0 = g.frame, t = performance.now(); await nap(3000); return { fps: +((g.frame - f0) / ((performance.now() - t) / 1000)).toFixed(1) }; }));
+await p.close();
+
+// ---------- B-24: цена повторного градиента и общая стоимость кадра ----------
+p = await fresh(); await vtimer(p, 60);
+out("B24a", await p.evaluate(async () => {
+  const g = window.__qa.game, nap = (ms) => new Promise((r) => setTimeout(r, ms));
+  const cv = document.createElement("canvas"); cv.width = innerWidth; cv.height = innerHeight; const cx = cv.getContext("2d");
+  const time = (n, fn) => { const t = performance.now(); for (let i = 0; i < n; i++) fn(i); return +((performance.now() - t) / n).toFixed(2); };
+  const grad = (i) => { const gr = cx.createConicGradient((i * 7) % 360, innerWidth / 2, innerHeight / 2); gr.addColorStop(0, "rgba(255,255,255,0)"); gr.addColorStop(0.014, "rgba(220,245,255,0.45)"); gr.addColorStop(0.024, "rgba(255,255,255,0)"); cx.clearRect(0, 0, cv.width, cv.height); cx.fillStyle = gr; cx.fillRect(0, 0, cv.width, cv.height); };
+  const plain = () => { cx.clearRect(0, 0, cv.width, cv.height); cx.fillStyle = "rgba(220,245,255,0.2)"; cx.fillRect(0, 0, cv.width, cv.height); };
+  const cpu = navigator.hardwareConcurrency;
+  // стоимость update() игры
+  let t = performance.now(); const n0 = g.__frames; await nap(1500); const up = (performance.now() - t) / Math.max(1, g.__frames - n0);
+  return { viewport: [innerWidth, innerHeight], cores: cpu, newConicGradientFillMs: time(200, grad), plainFillMs: time(200, plain), gameUpdateMs: +up.toFixed(3), hudIntervalMs: 80 };
+}));
+out("B24b", await p.evaluate(async () => {
+  const g = window.__qa.game, nap = (ms) => new Promise((r) => setTimeout(r, ms));
+  // сколько раз HUD перерисовывается за секунду на скорости (счётчик мутаций стиля слоя лучей)
+  g.vel.set(0, 0, 60); g.boosting = true; g.p.set(150, 8, 40); g.grounded = true;
+  const findLayer = () => [...document.querySelectorAll("div")].find((d) => d.style.background.startsWith("repeating-conic-gradient"));
+  for (let i = 0; i < 40 && !findLayer(); i++) await nap(100);
+  const layer = findLayer(); if (!layer) return { layer: false, speed: g.hud.speed };
+  let n = 0; const mo = new MutationObserver((l) => { n += l.length; }); mo.observe(layer, { attributes: true, attributeFilter: ["style"] });
+  const t = performance.now(); await nap(3000); mo.disconnect();
+  return { layer: true, speed: +g.hud.speed.toFixed(1), styleWritesPerSec: +(n / ((performance.now() - t) / 1000)).toFixed(1), layerAreaPx: layer.clientWidth * layer.clientHeight };
+}));
+await p.close();
+
+// ---------- B-32: заряд Spin Dash при 60 и 144 Гц ----------
+for (const fps of [30, 60, 144]) {
+  p = await fresh(); await vtimer(p, fps);
+  out("B32@" + fps, await p.evaluate(async () => {
+    const g = window.__qa.game, nap = (ms) => new Promise((r) => setTimeout(r, ms));
+    g.p.set(150, 8, 40); g.vel.set(0, 0, 0); g.grounded = true; g.input.keys.clear();
+    await nap(200);
+    g.input.held.spin = true; g.charging = false; g.spinCharge = 0;
+    const t0 = performance.now();
+    while (g.spinCharge < 1 && performance.now() - t0 < 15000) await nap(3);
+    const wall = (performance.now() - t0) / 1000; g.input.held.spin = false;
+    return { wallSecToFullCharge: +wall.toFixed(2), charge: +g.spinCharge.toFixed(2), frames: g.__frames };
+  }));
+  await p.close();
+}
+
+// ---------- B-34: реальное и игровое время при разной частоте ----------
+for (const fps of [60, 30, 15]) {
+  p = await fresh(); await vtimer(p, fps);
+  out("B34@" + fps, await p.evaluate(async () => {
+    const g = window.__qa.game, nap = (ms) => new Promise((r) => setTimeout(r, ms));
+    g.input.keys.clear(); g.input.held.boost = false; g.p.set(150, 8, 40); g.vel.set(0, 0, 0); g.grounded = true; g.invuln = 1000;
+    g.save.stats.distance = 0; g.shoes = 20; g.rings = 30; g.super = true; g.superDrain = 0; g.boost = 0; g.boosting = true;
+    g.save.social.quest = { id: "q_tails", step: 2, base: { rings: g.save.stats.rings } };   // «Collect 40 rings»
+    g.addRings(39);
+    const t0 = performance.now(), fr0 = g.__frames, r0 = g.rings, b0 = g.boost, h0 = g.hud.time, sp0 = g.save.stats.playTime;
+    g.input.keys.add("KeyD");
+    await nap(5000);
+    const wall = (performance.now() - t0) / 1000;
+    const res = { wallSec: +wall.toFixed(2), gameFrames: g.__frames - fr0, expectedGameSec: +((g.__frames - fr0) / 60).toFixed(2),
+      kmh: Math.round(g.hud.speed * 4.2), distanceUnits: +g.save.stats.distance.toFixed(1), realKmhIfUnitsAreMetres: +((g.save.stats.distance / wall) * 4.2).toFixed(0),
+      playTimeGained: +(g.save.stats.playTime - sp0).toFixed(2), superRingsLost: r0 - g.rings, shoesLeft: +g.shoes.toFixed(2), superBoostRefilled: +(g.boost - b0).toFixed(1),
+      questStep: g.save.social.quest ? g.save.social.quest.step : "completed", grounded: g.grounded };
+    g.input.keys.delete("KeyD"); g.super = false; g.boosting = false;
+    return res;
+  }));
+  await p.close();
+}
+await browser.close();

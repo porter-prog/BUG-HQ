@@ -1,0 +1,97 @@
+// Агент №4: добивка новых кандидатов (X2b, X3b, X9b) и два новых (X11, X12).
+import { launch, open, play, lite, frames, sleep } from "./harness.mjs";
+import { mkdirSync } from "node:fs";
+mkdirSync("/tmp/shots4", { recursive: true });
+const browser = await launch();
+const out = (id, o) => console.log(id.padEnd(8), JSON.stringify(o));
+const fresh = async () => { const p = await open(browser); await play(p); await lite(p); await frames(p, 3); return p; };
+async function withSave(mut) {
+  const p = await fresh(); const s = await p.evaluate(() => JSON.parse(window.__qa.game.exportSaveNow())); await p.close();
+  s.settings.shadows = false; s.settings.scale = 0.3; mut(s);
+  const q = await open(browser, JSON.stringify(s)); await play(q); await lite(q); await frames(q, 3); return q;
+}
+const tick = (p, n) => p.evaluate((k) => { const g = window.__qa.game; if (g.raf) cancelAnimationFrame(g.raf); g.render = () => {}; g.animateWorld = () => {}; g.animateSonic = () => {}; g.updateCamera = () => {}; g.updateParticles = () => {}; g.drawMinimap = () => {}; g.updatePrompts = () => {}; for (let i = 0; i < k; i++) g.update(1 / 60); return g.state; }, n);
+let p;
+
+// ---------- X2b: союз с Эггманом — что атакуемо ----------
+p = await fresh();
+out("X2b", await p.evaluate(() => {
+  const g = window.__qa.game, soc = g.save.social;
+  g.save.social.lowProfile = false;
+  const make = (kind, owner, x, z) => { window.__qa.build(kind, owner); const st = g.structs[g.structs.length - 1]; st.s.x = x; st.s.z = z; st.obj.position.x = x; st.obj.position.z = z; st.s.y = Math.max(10, st.s.y); st.s.built = true; return st; };
+  const base = make("base", "eggman", 200, 200), turret = make("turret", "eggman", 260, 200);
+  const npc = g.ents.find((e) => e.npcId === "eggman");
+  npc.alive = true; npc.pos.set(150, 9, 200); npc.obj.position.set(150, 8, 200);
+  g.save.social.faction = "eggman"; g.save.social.eggmanRank = 2;
+  const rep0 = soc.reputation, aff0 = soc.rel.eggman.affinity, war0 = soc.warState;
+  for (let i = 0; i < 30; i++) { g.p.set(base.s.x + 2, base.s.y + 1, base.s.z + 2); g.vel.set(30, 0, 0); g.ball = true; g.strikeCooldown = 0; g.playerStrikes(0.05); }
+  g.ball = false;
+  // бадник-союзник рядом: ранит ли Соника?
+  const bug = g.ents.find((e) => e.kind === "motobug"); bug.alive = true; bug.pos.set(g.p.x + 0.5, g.p.y, g.p.z + 0.5); bug.obj.position.copy(bug.pos);
+  g.rings = 20; g.invuln = 0; g.prevP.copy(g.p); g.touches();
+  const ringsAfterBadnik = g.rings;
+  // атака на самого Эггмана
+  const wasDueling = npc.dueling; g.invuln = 1000;
+  for (let i = 0; i < 6; i++) { g.p.set(npc.pos.x + 0.5, npc.pos.y, npc.pos.z + 0.5); g.prevP.copy(g.p); g.ball = true; npc.cd = 0; g.touches(); }
+  g.ball = false;
+  return { faction: soc.faction, baseHp: base.s.hp, baseStanding: g.structs.includes(base), turretHp: turret.s.hp, repBefore: rep0, repAfter: soc.reputation, eggmanAffinityBefore: aff0, eggmanAffinityAfter: soc.rel.eggman.affinity, war: war0 + "→" + soc.warState,
+    hostileBark: npc.bark, duelingBefore: wasDueling, duelingAfter: npc.dueling, eggmanHp: npc.hp, ringsAfterTouchingAllyBadnik: ringsAfterBadnik, worldEvent: soc.worldEvents[0] };
+}));
+await p.close();
+
+// ---------- X3b: stat-шаг квеста при большом предыдущем прогрессе и кольца, выданные наградой ----------
+p = await withSave((s) => { s.stats.rings = 5000; s.social.rel.amy.affinity = 90; });
+out("X3b", await p.evaluate(() => {
+  const g = window.__qa.game, soc = g.save.social;
+  soc.quest = { id: "q_amy", step: 2, base: { rings: 0 } };
+  const r0 = g.rings, st0 = g.save.stats.rings;
+  for (let i = 0; i < 90 && soc.quest; i++) g.updateQuest();
+  const r1 = g.rings, st1 = g.save.stats.rings;
+  // второй раз: шаг, где база записана честно (rings: 5000) — должно не засчитаться
+  soc.quest = { id: "q_big", step: 2, base: { rings: 0 } };     // «Gather 25 rings» при нулевой базе
+  for (let i = 0; i < 90 && soc.quest; i++) g.updateQuest();
+  return { amyCompleted: soc.questsDone.includes("q_amy"), rewardRingsAdded: r1 - r0, ringsStatDeltaFromReward: st1 - st0, bigCompleted: soc.questsDone.includes("q_big"), questsDone: [...soc.questsDone], ringsNow: g.rings, ringsStatNow: g.save.stats.rings };
+}));
+await p.close();
+
+// ---------- X9b: гибель с Master Emerald, доводим время ----------
+p = await withSave((s) => { s.social.masterEmerald = "sonic"; s.social.rel.knuckles.affinity = -20; });
+await p.evaluate(() => { const g = window.__qa.game; g.rings = 0; g.invuln = 0; g.state = "normal"; g.p.set(-430, -3, 100); g.grounded = false; g.vel.set(0, -5, 0); });
+await tick(p, 600);
+out("X9b", await p.evaluate(() => {
+  const g = window.__qa.game, soc = g.save.social, kn = g.ents.find((e) => e.npcId === "knuckles");
+  return { state: g.state, master: soc.masterEmerald, eggmanHasMaster: soc.eggmanHasMaster, altarGemVisible: g.masterGemObj.visible, carriedGemVisible: g.carriedGemObj.visible, hasAltarFlag: "mig:emeraldBank" in soc.raidFlags,
+    knucklesDistFromHome: kn ? Math.round(Math.hypot(kn.pos.x - kn.home.x, kn.pos.z - kn.home.z)) : null, knucklesDueling: kn?.dueling, knucklesKo: kn?.koTimer, worldEvent: soc.worldEvents[0] };
+}));
+await p.close();
+
+// ---------- X11: постройки врагов в собственном списке «Island structures» и их HP > max ----------
+p = await fresh();
+out("X11", await p.evaluate(() => {
+  const g = window.__qa.game; g.save.social.lowProfile = false; const soc = g.save.social;
+  window.__qa.build("base", "eggman"); const base = g.structs[g.structs.length - 1];
+  const turret0 = g.save.social.turretKills; base.s.hp = -15; const len0 = g.structs.length;
+  g.damageStructure(base, 1, true);      // добиваем уже «мёртвую» базу
+  return { towerKillsBefore: turret0, turretKillsAfter: soc.turretKills, worldEvent: soc.worldEvents[0], standingAfterFinishingBlow: g.structs.length === len0 ? "still standing" : "removed", flags: soc.raidFlags.filter((f) => /destroyed/.test(f)).length };
+}));
+await p.close();
+
+// ---------- X12: незавершённое испытание + пауза: таймер и тайм-аут ----------
+p = await fresh();
+out("X12", await p.evaluate(() => {
+  const g = window.__qa.game; g.startTrial("hill"); const c = g.challenge; c.t = 0; g.setPaused(true);
+  const t0 = c.t; for (let i = 0; i < 600; i++) g.update(1 / 60); const pausedT = c.t;
+  g.setPaused(false); return { paused: true, challengeTimeAfter10sPaused: +pausedT.toFixed(2), stillSameChallenge: g.challenge === c };
+}));
+await p.close();
+
+// ---------- X13: сохранение/загрузка посреди испытания — что происходит с challenge ----------
+p = await fresh();
+out("X13", await p.evaluate(() => { const g = window.__qa.game; g.startTrial("hill"); g.persist(); return { challengeInMemory: !!g.challenge, keysInSave: Object.keys(JSON.parse(g.exportSaveNow())).filter((k) => /chall|trial/i.test(k)) }; }));
+await p.close();
+
+// ---------- X14: триал «Hill Sprint» без ворот / призрак ----------
+p = await fresh();
+out("X14", await p.evaluate(() => { const g = window.__qa.game; g.startTrial("hill"); const c = g.challenge; return { gates: c.gates.length, first: c.gates[0].toArray(), limit: +c.limit.toFixed(1), medals: c.medals, ghost: !!g.ghostData }; }));
+await p.close();
+await browser.close();

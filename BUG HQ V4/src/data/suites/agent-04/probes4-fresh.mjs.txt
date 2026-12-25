@@ -1,0 +1,51 @@
+import { launch, open, play, lite, frames, sleep, text } from "./harness.mjs";
+import { KEY } from "./harness.mjs";
+const browser = await launch();
+const out = (id, o) => console.log(id.padEnd(8), JSON.stringify(o));
+const click = (p, re) => p.evaluate((src) => { const b = [...document.querySelectorAll("button")].find((x) => new RegExp(src).test(x.textContent)); b?.click(); return !!b; }, re);
+async function title(mut) {
+  const p = await open(browser); const s = await p.evaluate(() => JSON.parse(window.__qa.game.exportSaveNow())); await p.close();
+  s.settings.shadows = false; s.settings.scale = 0.3; mut(s);
+  const q = await open(browser, JSON.stringify(s)); await q.setViewport({ width: 800, height: 480 }); await sleep(600); return q;
+}
+// 1) титул при 7 камнях в банке
+let p = await title((s) => { s.social.bankEmeralds = [0, 1, 2, 3, 4, 5, 6]; s.stats.playTime = 100; });
+const t = "";
+out("TITLE", { emeralds: /Emeralds \d\/7/.exec(t)?.[0], startBtn: /ADVENTURE/.test(t) });
+await p.screenshot({ path: "/tmp/shots4/b12-title-0-of-7.png" }); await p.close();
+// 2) B-03: экран ошибки (свой скриншот №4)
+// 3) B-01: импорт в ТОЛЬКО ЧТО начатой игре, своё значение колец 321, другой «мусор»: массив вместо объекта
+p = await open(browser); await p.setViewport({ width: 800, height: 480 });
+await play(p); await p.evaluate(() => { const g = window.__qa.game; g.save.stats.rings = 321; g.persist(); });
+out("B01b-before", await p.evaluate((k) => ({ rings: window.__qa.game.save.stats.rings, allRingsNow: window.__qa.game.rings }), KEY));
+await p.keyboard.press("Escape"); await sleep(1200); await click(p, "Import Save"); await sleep(600);
+await p.type("textarea", '[1,2,3]');
+const has = await p.evaluate(() => ({ ta: !!document.querySelector("textarea"), btn: [...document.querySelectorAll("button")].map((b) => b.textContent.trim()).filter((t) => /Load|Import/.test(t)), val: document.querySelector("textarea")?.value }));
+console.log("B01b modal", JSON.stringify(has));
+const nav = click(p, "Load this save"); const res = await Promise.race([p.waitForNavigation({ timeout: 30000 }).then(() => "navigated").catch(() => "no navigation"), nav.then(() => "clicked")]);
+console.log("B01b click", res, "dialogs", JSON.stringify(p.dialogs), JSON.stringify(await p.evaluate((k) => ({ stored: localStorage.getItem(k), ringsLive: window.__qa?.game?.save?.stats?.rings, modalStillOpen: !!document.querySelector("textarea") }), KEY))); if (res !== "navigated") { await sleep(500); console.log("B01b after alert", JSON.stringify(await p.evaluate((k) => ({ stored: localStorage.getItem(k) }), KEY))); }
+await p.waitForFunction(() => window.__qa?.game?.hud, { timeout: 90000 }); await sleep(800);
+out("B01b-after", await p.evaluate((k) => ({ rings: window.__qa.game.save.stats.rings, stored: localStorage.getItem(k) }), KEY), { titleSays: /START ADVENTURE/.test(await text(p)) });
+await p.close();
+// 4) B-28/B-31/B-37/B-38: дымовая перепроверка
+p = await open(browser); await play(p); await lite(p); await frames(p, 3);
+out("R-other", await p.evaluate(async () => {
+  const g = window.__qa.game, nap = (ms) => new Promise((r) => setTimeout(r, ms)); const res = {};
+  if (g.raf) cancelAnimationFrame(g.raf); g.render = () => {}; g.animateWorld = () => {}; g.animateSonic = () => {}; g.updateCamera = () => {}; g.updateParticles = () => {}; g.drawMinimap = () => {}; g.updatePrompts = () => {};
+  // B-28: инвентарь на бусте
+  g.input.keys.clear(); g.p.set(150, 8, 40); g.grounded = true; g.vel.set(0, 0, 60); g.boosting = true; g.input.held.boost = true; g.toggleInventory(); g.input.held.boost = false;
+  const sp0 = Math.hypot(g.vel.x, g.vel.z); for (let i = 0; i < 30; i++) g.update(1 / 60);
+  res.B28 = { inventoryOpen: g.inventoryOpen, shiftHeld: g.input.held.boost, boosting: g.boosting, kmh: Math.round(Math.hypot(g.vel.x, g.vel.z) * 4.2), kmhAtOpen: Math.round(sp0 * 4.2) }; g.toggleInventory(); g.boosting = false; g.vel.set(0, 0, 0);
+  // B-31: warp и смерть не отменяют триал
+  g.startTrial("hill"); g.warpTo(0, 40, "Emerald Plaza"); res.B31_warp = !!g.challenge; g.rings = 0; g.invuln = 0; g.hurt(g.p.clone()); res.B31_death = { dead: g.state === "dead", challenge: !!g.challenge }; g.respawn();
+  // B-37: вентилятор
+  const fan = g.fanObjs[0]; g.p.set(fan.x, fan.y + 1, fan.z); g.vel.set(0, 0, 0); g.grounded = false; g.state = "normal"; g.fans(); res.B37_vyAfterOneFrame = +g.vel.y.toFixed(3);
+  // B-38: предметы в смерти
+  g.giveItem("shield", 1); g.rings = 0; g.invuln = 0; g.shield = false; g.state = "normal"; g.hurt(g.p.clone()); g.useItem("shield"); res.B38 = { dead: g.state === "dead", shieldUsedWhileDead: g.itemCount("shield") === 0, shield: g.shield }; g.shield = false; g.respawn();
+  // B-36: Tool Kit (другой инструмент: турель)
+  g.save.social.lowProfile = false; window.__qa.build("turret", "eggman"); const t2 = g.structs[g.structs.length - 1]; t2.s.x = 200; t2.s.z = 200; t2.s.y = 12; t2.s.hp = 35; t2.s.built = true;
+  g.giveItem("tool", 1); g.p.set(204, 13, 204); g.vel.set(0, 0, 0); const hp0 = t2.s.hp; g.useItem("tool"); res.B36_turret = { owner: t2.s.owner, hp0, hpAfter: t2.s.hp, tool: g.itemCount("tool") };
+  return res;
+}));
+await p.close();
+await browser.close();

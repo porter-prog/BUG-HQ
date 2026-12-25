@@ -1,0 +1,94 @@
+// Агент №4: финальные подтверждения и скриншоты.
+import { launch, open, play, lite, frames, sleep, text } from "./harness.mjs";
+import { mkdirSync } from "node:fs";
+mkdirSync("/tmp/shots4", { recursive: true });
+const browser = await launch();
+const out = (id, o) => console.log(id.padEnd(8), JSON.stringify(o));
+const fresh = async () => { const p = await open(browser); await play(p); await lite(p); await frames(p, 3); return p; };
+async function withSave(mut) {
+  const p = await fresh(); const s = await p.evaluate(() => JSON.parse(window.__qa.game.exportSaveNow())); await p.close();
+  s.settings.shadows = false; s.settings.scale = 0.3; mut(s);
+  const q = await open(browser, JSON.stringify(s)); await play(q); await lite(q); await frames(q, 3); return q;
+}
+let p;
+
+// ---------- X15b: турели стреляют в союзе; снаряд, долетев, ранит ли? ----------
+p = await fresh();
+out("X15b", await p.evaluate(async () => {
+  const g = window.__qa.game, soc = g.save.social, nap = (ms) => new Promise((r) => setTimeout(r, ms));
+  soc.lowProfile = false;
+  window.__qa.build("turret", "eggman"); const turret = g.structs[g.structs.length - 1];
+  turret.s.x = 200; turret.s.z = 200; turret.s.y = 12; turret.obj.position.set(200, 12, 200); turret.s.built = true; turret.s.hp = 70;
+  soc.faction = "eggman"; soc.warState = "war";
+  g.p.set(225, 12, 200); g.vel.set(0, 0, 0); g.grounded = true; g.input.keys.clear(); g.rings = 30; g.invuln = 0; g.state = "normal";
+  g.rig.root.visible = true; g.render = () => {}; g.animateWorld = () => {}; g.animateSonic = () => {}; g.updateCamera = () => {}; g.updateParticles = () => {}; g.drawMinimap = () => {}; g.updatePrompts = () => {};
+  let spawned = 0, hits = 0, rings0 = g.rings;
+  const h0 = g.hurt; g.hurt = function (...a) { hits++; return h0.apply(this, a); };
+  if (g.raf) cancelAnimationFrame(g.raf);
+  for (let i = 0; i < 900; i++) { g.frame++; g.playTime += 1 / 60; g.updateStructures(1 / 60); g.updateShots(1 / 60); spawned = Math.max(spawned, g.turretShots.length); }
+  g.hurt = h0;
+  return { faction: soc.faction, warState: soc.warState, turretShotsSpawned: spawned, hurtCalls: hits, ringsBefore: rings0, ringsAfter: g.rings, state: g.state };
+}));
+await p.close();
+
+// ---------- X19: сейв без флага миграции: изумруды[true] без владельца исчезают ----------
+p = await withSave((s) => { s.emeralds = [true, false, false, false, false, false, false]; s.social.raidFlags = s.social.raidFlags.filter((f) => f !== "mig:emeraldBank"); s.social.bankEmeralds = []; });
+out("X19", await p.evaluate(() => { const g = window.__qa.game, soc = g.save.social; const e0 = g.ents.find((e) => e.kind === "emerald" && e.id === 0); return { legacyFlag: g.save.emeralds[0], bank: [...soc.bankEmeralds], carried: [...soc.carriedEmeralds], worldGem0Alive: e0.alive, shrineVisible: g.shrineEms[0].visible, mission_or_title_count: g.save.emeralds.filter(Boolean).length + soc.bankEmeralds.length }; }));
+await p.close();
+
+// ---------- X20: лимит 64 выпавших колец: потеряно 24, собрать можно 5 ----------
+p = await fresh();
+out("X20", await p.evaluate(() => {
+  const g = window.__qa.game; g.spills.length = 0;
+  g.p.set(150, 9, 40); g.vel.set(0, 0, 0);
+  g.rings = 24; g.invuln = 0; g.state = "normal"; g.hurt(g.p.clone());
+  return { ringsBefore: 24, ringsNow: g.rings, spilled: g.spills.length, lostFlagged: g.spills.filter((s) => s.lost).length, maxSpillMeshInstances: g.spillMesh.instanceMatrix.count, capsInCode: /this\.spills\.length > 64/.test(String(g.spawnSpill)) };
+}));
+await p.close();
+
+// ---------- X21: перезагрузка во время полёта на Tornado ----------
+p = await withSave((s) => {
+  s.social.tornadoLevel = 1; s.social.structSeq = 3;
+  s.social.structures = [{ id: 1, kind: "workshop", owner: "tails", x: 30, y: 8, z: 30, hp: 180, built: true, tier: 2 }, { id: 2, kind: "tornado", owner: "tails", x: 33, y: 8, z: 56, hp: 200, built: true, tier: 1 }];
+  s.social.raidFlags = [...new Set([...s.social.raidFlags, "mig:emeraldBank"])];
+});
+out("X21", await p.evaluate(async () => {
+  const g = window.__qa.game, nap = (ms) => new Promise((r) => setTimeout(r, ms));
+  const res = {};
+  const st = g.structs.find((s) => s.s.kind === "tornado");
+  g.p.set(st.s.x, st.s.y + 1, st.s.z); g.vel.set(0, 0, 0); g.input.keys.clear(); await nap(100);
+  g.boardTornado();
+  res.boarded = !!g.flight;
+  if (g.flight) { g.p.set(st.s.x + 40, 120, st.s.z); g.flight.speed = 40; g.p.y = 120; }
+  res.pBeforeSave = g.p.toArray().map((v) => Math.round(v)); res.tornadoYBeforeSave = st.s.y;
+  g.persist(); window.__qa.tp;
+  res.savedKeys = Object.keys(JSON.parse(localStorage.getItem("lowpoly-sonic-emerald-plains-v1"))).filter((k) => /pos|p$|flight/i.test(k));
+  return res;
+}));
+await p.close();
+
+// ---------- скриншоты ----------
+// 1) B-12: титул при 7 камнях в банке; 2) B-34: HUD при низком FPS; 3) B-36: ремонт базы Эггмана
+p = await withSave((s) => { s.social.bankEmeralds = [0, 1, 2, 3, 4, 5, 6]; s.stats.playTime = 100; });
+await p.setViewport({ width: 800, height: 480 }); await sleep(500);
+out("S-B12", { title: /Emeralds \d\/7/.exec(await text(p))?.[0] });
+await p.screenshot({ path: "/tmp/shots4/b12-title-0-of-7.png" }); await p.close();
+
+p = await browser.newPage(); await p.setViewport({ width: 800, height: 480 }); await p.goto("http://localhost:4173/", { waitUntil: "domcontentloaded" });
+await p.evaluate(() => localStorage.clear()); await p.reload({ waitUntil: "domcontentloaded" }); await p.waitForFunction(() => window.__qa?.game?.hud, { timeout: 60000 });
+await play(p); await p.evaluate(() => { const g = window.__qa.game; g.save.settings.shadows = false; g.save.settings.scale = 0.4; g.applySettings(); g.rings = 7; g.save.emeralds = [false,false,false,false,false,false,false]; });
+await frames(p, 6); await sleep(400);
+out("S-hud", await p.evaluate(() => { const g = window.__qa.game; g.giveItem("tool", 1); return { toasts: g.toasts.length }; }));
+await sleep(300); await p.screenshot({ path: "/tmp/shots4/b34-hud-low-fps.png" }); await p.close();
+
+p = await fresh(); await p.setViewport({ width: 800, height: 480 });
+out("S-B36", await p.evaluate(() => {
+  const g = window.__qa.game; g.save.social.lowProfile = false;
+  window.__qa.build("base", "eggman"); const base = g.structs[g.structs.length - 1];
+  base.s.x = 60; base.s.z = 60; base.s.y = 12; base.obj.position.set(60, 12, 60); base.s.built = true; base.s.hp = 150;
+  g.giveItem("tool", 1); window.__qa.tp(66, 66); g.p.y = 13; g.vel.set(0, 0, 0); g.grounded = true; g.input.keys.clear();
+  const hp0 = base.s.hp; g.useItem("tool"); g.camYaw = Math.atan2(-(base.s.x - g.p.x), -(base.s.z - g.p.z)) + Math.PI;
+  return { hp0, hpAfter: base.s.hp, toolLeft: g.itemCount("tool"), toast: g.toasts.slice(-1)[0]?.text };
+}));
+await frames(p, 4); await sleep(400); await p.screenshot({ path: "/tmp/shots4/b36-tool-repairs-egg-base.png" }); await p.close();
+await browser.close();

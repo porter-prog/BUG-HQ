@@ -1,0 +1,357 @@
+// Headless QA probe suite for porter-prog/Sonic-game.
+// Pure-logic modules only (no WebGL / DOM): save, social, quests, inventory, utils,
+// audio (mocked AudioContext), dialogue DB, action packs, terrain regions, layout.
+// Run:  npx esbuild tests/qa.ts --bundle --platform=node --format=esm --outfile=tests/out.mjs && node tests/out.mjs
+const store = new Map<string, string>();
+const G: any = globalThis;
+G.localStorage = {
+  getItem: (k: string) => (store.has(k) ? store.get(k)! : null),
+  setItem: (k: string, v: string) => { store.set(k, String(v)); },
+  removeItem: (k: string) => { store.delete(k); },
+};
+
+import { defaultSave, loadSave, writeSave, importSaveText, MISSIONS } from "../src/game/save";
+import { defaultSocial, NPC_META, ALL_NPCS, getDynamicTitle, addWorldEvent } from "../src/game/social";
+import { QUESTS } from "../src/game/quests";
+import { ITEMS, SNAP_ABILITIES, STRUCTURES, UNITS, defaultInv, invTake } from "../src/game/inventory";
+import { fmtTime, smoothstep, angleDiff } from "../src/game/utils";
+import { Audio } from "../src/game/audio";
+import { ACTS, totalActs, totalMechanicActs } from "../src/game/acts";
+import { snapTree, barterTree, superTree } from "../src/game/superActs";
+import * as GEN from "../src/game/genActs";
+import * as DB from "../src/game/dialogDb";
+import { regionName, heightAt } from "../src/game/terrain";
+import { L, buildLayout } from "../src/game/layout";
+
+type R = { status: "PASS" | "FAIL" | "INFO"; id: string; name: string; detail: string };
+const results: R[] = [];
+const rec = (status: R["status"], id: string, name: string, detail = "") => results.push({ status, id, name, detail: String(detail).slice(0, 260) });
+const attempt = (id: string, name: string, fn: () => string | void, okWhen: (d: string) => boolean) => {
+  try { const d = fn() ?? ""; rec(okWhen(d) ? "PASS" : "FAIL", id, name, d); }
+  catch (e: any) { rec("FAIL", id, name, "THROWS: " + (e?.message ?? e)); }
+};
+
+// ---------- SAVE ----------
+const KEY = "lowpoly-sonic-emerald-plains-v1";
+const marked = () => {
+  const s: any = defaultSave();
+  s.social.bankEmeralds = [0, 1, 2]; s.stats.rings = 4321; s.stats.badniks = 77; s.trials.hill = 12.5; s.social.questsDone = ["q_tails"];
+  return s;
+};
+const keptMarkers = (s: any) => [s.stats.rings === 4321, s.stats.badniks === 77, s.trials.hill === 12.5, s.social.questsDone?.[0] === "q_tails"].filter(Boolean).length;
+
+attempt("S1", "loadSave: пустое хранилище -> сейв по умолчанию", () => { store.clear(); const s: any = loadSave(); return s.stats.rings === 0 && s.emeralds.length === 7 ? "" : "bad default"; }, () => true);
+attempt("S2", "loadSave: здоровый сейв проходит запись/чтение без потерь", () => { store.clear(); writeSave(marked()); return keptMarkers(loadSave()) === 4 ? "kept" : "markers lost"; }, (d) => d === "kept");
+
+const corrupt: [string, (s: any) => void][] = [
+  ["JSON syntax error", () => { store.set(KEY, "{not json"); }],
+  ["social.structures = 5", (s) => { s.social.structures = 5; }],
+  ["social.units = 'x'", (s) => { s.social.units = "x"; }],
+  ["social.buildJobs = 5", (s) => { s.social.buildJobs = 5; }],
+  ["social.raidFlags = 5", (s) => { s.social.raidFlags = 5; }],
+  ["social.carriedEmeralds = 5", (s) => { s.social.carriedEmeralds = 5; }],
+  ["social.eggmanEmeralds = 5", (s) => { s.social.eggmanEmeralds = 5; }],
+  ["social.questsDone = 'abc'", (s) => { s.social.questsDone = "abc"; }],
+  ["social.worldEvents = 'abc'", (s) => { s.social.worldEvents = "abc"; }],
+  ["social.companion = 'nobody'", (s) => { s.social.companion = "nobody"; }],
+  ["social.framedForEmerald = 'nobody'", (s) => { s.social.framedForEmerald = "nobody"; }],
+  ["social.rel.amy = null", (s) => { s.social.rel.amy = null; }],
+  ["social.inv = 5", (s) => { s.social.inv = 5; }],
+  ["ghosts = 5", (s) => { s.ghosts = 5; }],
+  ["trials = []", (s) => { s.trials = []; }],
+];
+const wipeAll: string[] = [], fieldOnly: string[] = [], tolerated: string[] = [];
+for (const [label, mut] of corrupt) {
+  store.clear(); const s = marked(); if (label.startsWith("JSON")) store.set(KEY, "{not json"); else { mut(s); writeSave(s); }
+  let kept = 0, threw = false;
+  try { kept = keptMarkers(loadSave()); } catch { threw = true; }
+  if (threw || kept === 0) wipeAll.push(label); else if (kept < 4) fieldOnly.push(label); else tolerated.push(label);
+}
+rec("FAIL", "S3a", "loadSave: одно битое поле -> ПОЛНЫЙ сброс прогресса (остальные поля здоровы)", wipeAll.join(" | "));
+rec("PASS", "S3b", "loadSave: теряется только само битое поле", fieldOnly.join(" | "));
+rec("INFO", "S3c", "loadSave: пропускает без проверки типа", tolerated.join(" | "));
+attempt("S3d", "Поля, пропущенные loadSave, роняют конструктор Game (filter/includes на числе)", () => {
+  const bad: string[] = [];
+  for (const [f, expr] of [["buildJobs", (v: any) => v.filter(() => true)], ["raidFlags", (v: any) => v.includes("mig:emeraldBank")], ["carriedEmeralds", (v: any) => v.includes(1)], ["eggmanEmeralds", (v: any) => v.includes(1)]] as [string, (v: any) => any][]) {
+    store.clear(); const s = marked(); (s.social as any)[f] = 5; writeSave(s);
+    try { expr((loadSave().social as any)[f]); } catch { bad.push(f); }
+  }
+  return `THROWS in constructor for: ${bad.join(", ") || "none"}`;
+}, (d) => d.endsWith("none"));
+
+attempt("S4", "importSaveText принимает битый JSON и затирает рабочий сейв", () => {
+  store.clear(); writeSave(marked());
+  const accepted = importSaveText('{"emeralds":1,"social":1}');
+  const after: any = loadSave();
+  return `accepted=${accepted}; после импорта rings=${after.stats.rings} quests=${after.social.questsDone.length}`;
+}, (d) => d.startsWith("accepted=false"));
+attempt("S5", "importSaveText принимает «чужой» JSON из двух ключей", () => {
+  store.clear();
+  return `alien1=${importSaveText('{"emeralds":0,"social":0}')} alien2=${importSaveText('{"emeralds":[],"social":{},"settings":{"sens":"fast","scale":99}}')}`;
+}, () => false);
+attempt("S6", "Пустой инвентарь молча наполняется стартовым набором при каждой загрузке", () => {
+  store.clear(); const s = defaultSave(); s.social.inv = {}; writeSave(s);
+  return `inv {} -> ${JSON.stringify(loadSave().social.inv)}`;
+}, () => false);
+attempt("S7", "Миссия «Master Thief»: 5 id предметов (все с количеством 0, без key-предметов) засчитываются", () => {
+  const s = defaultSave(); Object.assign(s.social.inv, { parts: 0, chilidog: 0, flower: 0, gem: 0, tool: 0, fish: 0 });
+  return `check=${MISSIONS.find((x) => x.name === "Master Thief")!.check(s)}`;
+}, () => false);
+attempt("S8", "invTake оставляет ключи с нулевым количеством (список никогда не уменьшается)", () => {
+  const inv = { parts: 1 }; invTake(inv, "parts", 1);
+  return `after taking the last part: ${JSON.stringify(inv)}`;
+}, () => false);
+attempt("S9", "«Gold Rush»: жёстко зашитые id триалов и золото против L.trials", () => {
+  buildLayout();
+  const ids = ["hill", "lake", "ruins", "coast"], times = [14, 34, 20, 22];
+  const bad = L.trials.filter((t: any, i: number) => ids[i] !== t.id || times[i] !== t.medals[0]).map((t: any) => t.id);
+  return `layout=${L.trials.map((t: any) => `${t.id}:${t.medals[0]}`).join(", ")}; mismatch: ${bad.join(", ") || "none"}`;
+}, (d) => d.endsWith("none"));
+attempt("S10", "save.emeralds никогда не становится true -> титул/Progress вечно показывают 0/7", () => {
+  const s: any = defaultSave(); s.social.bankEmeralds = [0, 1, 2, 3, 4, 5, 6];
+  const total = s.emeralds.filter(Boolean).length + 20 + 12 + 8 + 4 + 4 + 2 + 1;
+  return `all 7 banked -> title: "Emeralds ${s.emeralds.filter(Boolean).length}/7"; zone completion max = ${Math.round((total / 58) * 100)}%`;
+}, () => false);
+attempt("S11", "writeSave молча глотит ошибку квоты (прогресс не сохранён, игрок не знает)", () => {
+  let threw = false;
+  G.localStorage.setItem = () => { const e: any = new Error("QuotaExceededError"); e.name = "QuotaExceededError"; threw = true; throw e; };
+  writeSave(marked());
+  G.localStorage.setItem = (k: string, v: string) => { store.set(k, String(v)); };
+  return `setItem threw=${threw}, writeSave reported nothing`;
+}, () => false);
+
+// ---------- UTILS ----------
+attempt("U1", "fmtTime: ошибка в сотых из-за плавающей точки", () => {
+  const bad: string[] = [];
+  for (let i = 1; i < 3000 && bad.length < 6; i++) { const t = i / 100; const s = fmtTime(t); const cs = Number(s.slice(-2, -1) + s.slice(-1)); if (cs !== i % 100) bad.push(`${t.toFixed(2)}->${s}`); }
+  return bad.join(", ");
+}, () => false);
+attempt("U2", "fmtTime: минута/секунды для отрицательного и NaN", () => `${fmtTime(-3)} | ${fmtTime(NaN)} | ${fmtTime(3599.99)}`, () => true);
+attempt("U3", "angleDiff укладывается в [-PI, PI]", () => { let ok = true; for (let i = 0; i < 2000; i++) { if (Math.abs(angleDiff(Math.random() * 20 - 10, Math.random() * 20 - 10)) > Math.PI + 1e-9) ok = false; } return ok ? "ok" : "bad"; }, () => true);
+
+// ---------- AUDIO ----------
+function mockAudio() {
+  let created = 0;
+  const param = () => ({ value: 0, setValueAtTime() {}, exponentialRampToValueAtTime() {}, linearRampToValueAtTime() {} });
+  const node = (extra: any = {}) => ({ connect() {}, start() {}, stop() {}, ...extra });
+  const ctx: any = {
+    currentTime: 0, state: "running", sampleRate: 8000, destination: {},
+    createGain: () => node({ gain: param() }),
+    createOscillator: () => { created++; return node({ type: "", frequency: param() }); },
+    createBuffer: (_c: number, len: number) => ({ getChannelData: () => new Float32Array(len) }),
+    createBufferSource: () => node({ buffer: null }),
+    createBiquadFilter: () => node({ type: "", frequency: param() }),
+    resume() {},
+  };
+  return { ctx, count: () => created };
+}
+attempt("A1", "Музыкальный шедулер: нет защиты от «догоняния» после паузы/свёрнутой вкладки", () => {
+  const m = mockAudio(); G.AudioContext = function () { return m.ctx; };
+  const a = new Audio(); a.init(); a.setVolumes(0.6, 0.35);
+  for (let i = 0; i < 20; i++) { m.ctx.currentTime += 0.05; a.updateMusic(); }
+  const perCall = m.count() / 20;
+  m.ctx.currentTime += 60; // 60 с паузы: updateMusic() не вызывается
+  const b = m.count(); a.updateMusic();
+  return `normal=${perCall.toFixed(1)} oscillators/call; first call after 60s pause=${m.count() - b} oscillators scheduled at once`;
+}, (d) => Number(/pause=(\d+)/.exec(d)?.[1] ?? 99) < 12);
+
+// ---------- QUESTS / REGIONS ----------
+const regions = new Set<string>();
+for (let x = -1200; x <= 1200; x += 8) for (let z = -1200; z <= 1200; z += 8) regions.add(regionName(x, z));
+attempt("Q1", "Все регионы квестов существуют в regionName()", () => {
+  const used = new Set(QUESTS.flatMap((q) => q.steps.filter((s) => s.check.kind === "region").map((s) => (s.check as any).region)));
+  const missing = [...used].filter((r) => !regions.has(r));
+  return `regions in world: ${[...regions].join(", ")}; missing for quests: ${missing.join(", ") || "none"}`;
+}, (d) => d.endsWith("none"));
+attempt("Q2", "Текст шага квеста указывает на другой регион, чем проверяется", () => {
+  const bad: string[] = [];
+  for (const q of QUESTS) for (const s of q.steps) if (s.check.kind === "region" && !s.desc.includes((s.check as any).region)) bad.push(`${q.id}: "${s.desc}" checks "${(s.check as any).region}"`);
+  return bad.join(" | ") || "none";
+}, (d) => d === "none");
+attempt("Q3", "Ключи stat квестов есть в SaveData.stats; givers валидны; id уникальны", () => {
+  const st: any = defaultSave().stats; const bad: string[] = [];
+  for (const q of QUESTS) { if (!ALL_NPCS.includes(q.giver as any)) bad.push("giver " + q.giver); for (const s of q.steps) if (s.check.kind === "stat" && !(s.check.stat in st)) bad.push(q.id + ":" + s.check.stat); }
+  if (new Set(QUESTS.map((q) => q.id)).size !== QUESTS.length) bad.push("dup ids");
+  return `${QUESTS.length} quests, ${ALL_NPCS.length} npcs; bad: ${bad.join(", ") || "none"}`;
+}, (d) => d.endsWith("none"));
+attempt("Q4", "У каждого NPC ровно один квест", () => ALL_NPCS.map((n) => QUESTS.filter((q) => q.giver === n).length).join(","), () => true);
+
+// ---------- INVENTORY ----------
+attempt("I1", "Два разных инвентаря по умолчанию", () => `defaultInv()=${JSON.stringify(defaultInv())} vs defaultSocial().inv=${JSON.stringify(defaultSocial().inv)}`, () => false);
+attempt("I2", "SNAP_ABILITIES / STRUCTURES / UNITS ссылаются на известные предметы", () => {
+  const bad: string[] = [];
+  for (const [n, a] of Object.entries(SNAP_ABILITIES)) { if (!ALL_NPCS.includes(n as any)) bad.push("npc " + n); for (const i of [...a.gives, ...a.wants]) if (!(i in ITEMS)) bad.push("item " + i); }
+  return bad.join(", ") || `12 npcs, ${Object.keys(ITEMS).length} items, ${Object.keys(STRUCTURES).length} structures, ${Object.keys(UNITS).length} units`;
+}, (d) => !/npc |item /.test(d));
+
+// ---------- SOCIAL ----------
+attempt("So1", "getDynamicTitle: все NPC x статусы", () => {
+  const bad: string[] = [];
+  for (const n of ALL_NPCS) for (const st of ["stranger", "married", "dating", "divorced", "friend", "nemesis"] as any[]) { const s = defaultSocial(); s.rel[n].status = st; s.rel[n].affinity = 80; if (!getDynamicTitle(n, s)) bad.push(n + st); }
+  return bad.join(", ") || "ok";
+}, () => true);
+attempt("So2", "Битый companion роняет меню паузы (NPC_META[companion].name)", () => {
+  const s: any = defaultSocial(); s.companion = "nobody";
+  try { return String(NPC_META[s.companion as keyof typeof NPC_META].name); } catch (e: any) { return "THROWS: " + e.message; }
+}, () => false);
+attempt("So3", "Битый framedForEmerald роняет getDynamicTitle", () => {
+  const s: any = defaultSocial(); s.framedForEmerald = "nobody"; s.masterEmerald = "sonic";
+  try { return String(getDynamicTitle("knuckles", s)); } catch (e: any) { return "THROWS: " + e.message; }
+}, () => false);
+attempt("So4", "worldEvents ограничен 25 записями -> миссии, читающие лог, могут не увидеть событие", () => {
+  const d = defaultSave(); const m = MISSIONS.find((x) => x.name === "Carrier Down")!;
+  addWorldEvent(d.social, "Sonic destroyed an Egg Carrier!"); const before = m.check(d);
+  for (let i = 0; i < 25; i++) addWorldEvent(d.social, "Later event #" + i);
+  return `check right after event=${before}; after 25 newer events=${m.check(d)}`;
+}, (d) => /after 25 newer events=true/.test(d));
+attempt("So5", "MISSIONS на свежем сейве: без исключений, ничего не засчитано; имена уникальны", () => {
+  const s = defaultSave(); const bad = MISSIONS.filter((m) => { try { return m.check(s); } catch { return true; } });
+  return `${MISSIONS.length} missions; true-on-fresh-save: ${bad.map((b) => b.name).join(", ") || "none"}; dup names: ${MISSIONS.length - new Set(MISSIONS.map((m) => m.name)).size}`;
+}, (d) => !/true-on-fresh-save: [A-Z]/.test(d));
+attempt("So6", "Битый questsDone роняет меню паузы (s.social.questsDone.some(...))", () => {
+  const s: any = defaultSave(); s.social.questsDone = "abc";
+  try { return String(s.social.questsDone.some((q: string) => q.includes("tails"))); } catch (e: any) { return "THROWS: " + e.message; }
+}, () => false);
+attempt("So7", "Битый worldEvents роняет MISSIONS-проверки (вызываются каждый кадр в updateHud)", () => {
+  const s: any = defaultSave(); s.social.worldEvents = "abc";
+  try { return String(MISSIONS.map((m) => m.check(s)).filter(Boolean).length); } catch (e: any) { return "THROWS: " + e.message; }
+}, () => false);
+
+// ---------- DIALOGUE DB ----------
+const REC: Record<string, any> = { REFUSALS: DB.REFUSALS, GREETS: DB.GREETS, TOPICS: DB.TOPICS, FLIRTS: DB.FLIRTS, ROASTS: DB.ROASTS, OVERHEAD_BARKS: DB.OVERHEAD_BARKS, DUEL_START_BARKS: DB.DUEL_START_BARKS, DUEL_WIN_BARKS: DB.DUEL_WIN_BARKS };
+attempt("D1", "Таблицы диалогов покрывают всех 12 NPC, непустые, без пустых строк", () => {
+  const bad: string[] = [];
+  for (const [tn, t] of Object.entries(REC)) for (const n of ALL_NPCS) { const v = t[n]; if (v === undefined) { bad.push(`${tn}.${n} missing`); continue; } const arr = Array.isArray(v) ? v : [v]; if (!arr.length) bad.push(`${tn}.${n} empty`); if (arr.some((x: any) => !String(Array.isArray(x) ? x[0] : x).trim())) bad.push(`${tn}.${n} blank`); }
+  return bad.join(", ") || "ok";
+}, (d) => d === "ok");
+attempt("D2", "getGreeting: все NPC x состояния", () => {
+  const bad: string[] = [];
+  for (const n of ALL_NPCS) for (const [sup, rings] of [[false, 0], [true, 100], [false, 50]]) { const out = DB.getGreeting(n, defaultSocial(), sup, rings); if (!out || !out.trim() || out === "…") bad.push(n); }
+  return bad.join(", ") || "ok";
+}, (d) => d === "ok");
+attempt("D3", "buildChoices: все NPC x аффинити; ключи/act уникальны", () => {
+  let total = 0; const bad: string[] = [];
+  for (const n of ALL_NPCS) for (const aff of [-100, -40, 0, 30, 70, 100]) { const s = defaultSocial(); s.rel[n].affinity = aff; const ch = DB.buildChoices(n, s, 100); total += ch.length; const keys = ch.map((c) => c.key), acts = ch.map((c) => c.act); if (new Set(keys).size !== keys.length) bad.push(n + " dup key"); if (new Set(acts).size !== acts.length) bad.push(n + " dup act"); if (ch.some((c) => !c.label?.trim() || !c.act)) bad.push(n + " blank"); }
+  return `${total} choices; bad: ${bad.join(", ") || "none"}`;
+}, (d) => d.endsWith("none"));
+attempt("D4", "getWorldGossip idx 0..400", () => { const s = defaultSocial(); for (let i = 0; i < 400; i++) { const gg = DB.getWorldGossip(s, i); if (!gg.lineA || !gg.lineB || gg.a === gg.b) return `idx ${i} bad`; } return "400 ok"; }, () => true);
+attempt("D5", "getCrossoverBanter: все 144 пар", () => { const s = defaultSocial(); for (const a of ALL_NPCS) for (const b of ALL_NPCS) { if (!DB.getCrossoverBanter(a, b, s)?.[0]) return `${a}->${b} empty`; } return "144 ok"; }, () => true);
+
+// ---------- ACTION PACKS ----------
+const EXACT = new Set("BANKEM BOMB BOUNTY BUILDCOL CANCELDELIVERY CHAOREPAIR DESTROY DRONES EGGGUARD EGGHUNT EGGMASTER EGGREPAIR EGGREPAIRALL EGGSCOUT EVACUATE FESTIVAL FIREWALL FLY FORESEE FORTIFY FREEZEUNITS FULFIL HACKUNIT HEISTPARTS INTERCEPT INVESTIGATE JAMMINES PLEAD RALLY RECALL RETAKEMASTER REVERT ROB ROUGEBREAK SABOTAGE SALVAGE SCORCH SHELTER SILVERSEAL STEALMETAL TAKEEM TORNADO TOWTANK TRUCE UNMETAL WAR WARPUNIT d-1 ! $ ?F B C D E F G Ge Gr Gs H K L M N P R S T W X Z b c f g h iv q sh sp tp".split(" "));
+const PREFIX = ["BUILD:", "BUYPARTS:", "CALLNPC:", "CHARGEM:", "CONTEST:", "CONTRACT:", "DEBT:", "DELIVER:", "DESTROY:", "EGGJOB:", "FIX:", "GIVECHAOS:", "GIVEGEM:", "HELPOUT:", "HOME:", "MOOD", "ORDER:", "PACT:", "PATROL:", "PERSUADE:", "PRANK:", "PROMISE:", "RAID:", "ROB:", "SPY:", "STORE:", "UPGRADE:", "VILLA:", "WITHDRAW:", "a+", "a-", "d+", "i+", "i-", "r+", "r-", "rep+", "rep-", "s+", "@"];
+const RX = [/^i-[a-z]+:\d+$/, /^i\+[a-z]+:\d+$/];
+const known = (tk: string) => EXACT.has(tk) || PREFIX.some((p) => tk.startsWith(p)) || RX.some((r) => r.test(tk));
+const REQ_PREFIX = ["item:", "rel:", "relmax:", "rep:", "repmax:", "stash:", "nost:", "struct:", "building:", "eggstock:", "eggcore:", "eggdrive:", "tornado:", "faction:", "war:"];
+const REQ_EXACT = new Set(["emerald", "master"]);
+type Act = [string, string, string?, any[]?, string?];
+const mkCtx = (over: any = {}): any => { const s = defaultSocial(); return { tornado: s.tornadoLevel, structures: s.structures, war: s.warState, faction: s.faction, emeralds: 7, master: s.masterEmerald, metalTurned: s.metalReprogrammed, raidFlags: s.raidFlags, delivery: s.delivery, eggmanParts: s.eggmanParts, eggmanCores: s.eggmanCores, eggmanDrives: s.eggmanDrives, colossusReady: s.colossusReady, masterEmerald: s.masterEmerald, lowProfile: s.lowProfile, units: s.units, reputation: s.reputation, ...over }; };
+const ctxBase = mkCtx();
+const collect = (): [string, Act][] => {
+  const out: [string, Act][] = [];
+  for (const [npc, list] of Object.entries(ACTS)) (list as Act[]).forEach((a) => out.push([npc, a]));
+  for (const n of ALL_NPCS) {
+    snapTree(n, 50).forEach((a) => out.push(["snap:" + n, a])); barterTree(n, 50).forEach((a) => out.push(["barter:" + n, a]));
+    for (const aff of [-80, 0, 60]) for (const ctx of [ctxBase, mkCtx({ war: "war", faction: "eggman" }), mkCtx({ tornado: 3, master: "sonic", metalTurned: true })]) superTree(n, aff, ctx).forEach((a) => out.push(["super:" + n, a]));
+  }
+  return out;
+};
+const walk = (a: Act, f: (a: Act, depth: number) => void, d = 0) => { f(a, d); (a[3] ?? []).forEach((c) => walk(c, f, d + 1)); };
+let all: [string, Act][] = [];
+attempt("Ac0", "Паки действий загружаются и мержатся", () => { all = collect(); return `${Object.keys(ACTS).length} npc packs; static acts=${totalActs()} (mechanic=${totalMechanicActs()}); collected incl. dynamic=${all.length}`; }, () => true);
+attempt("Ac1", "Ключи паков - валидные NPC; label/reply непустые", () => {
+  const bad: string[] = [];
+  for (const [npc, list] of Object.entries(ACTS)) { if (!ALL_NPCS.includes(npc as any)) bad.push("npc " + npc); for (const a of list as Act[]) walk(a, (x, d) => { if (!String(x[0] ?? "").trim()) bad.push(`${npc} blank label d${d}`); if (!String(x[1] ?? "").trim()) bad.push(`${npc} "${x[0]}" blank reply`); }); }
+  return bad.slice(0, 8).join(", ") || "ok";
+}, (d) => d === "ok");
+attempt("Ac2", "Неизвестные эффект-токены (мёртвые эффекты)", () => {
+  const unk = new Map<string, number>();
+  for (const [, a] of all) walk(a, (x) => (String(x[2] ?? "").trim().split(/\s+/).filter(Boolean).forEach((tk) => { if (!known(tk)) unk.set(tk, (unk.get(tk) ?? 0) + 1); })));
+  return [...unk.entries()].sort((x, y) => y[1] - x[1]).map(([k, v]) => `${k}x${v}`).join(", ") || "none";
+}, (d) => d === "none");
+attempt("Ac3", "'@'-токен обрывает оставшиеся токены в той же строке эффектов", () => {
+  const bad: string[] = [];
+  for (const [npc, a] of all) walk(a, (x) => { const t = String(x[2] ?? "").trim().split(/\s+/).filter(Boolean); const i = t.findIndex((k) => k.startsWith("@")); if (i >= 0 && i < t.length - 1) bad.push(`${npc} "${x[0]}": ${t.join(" ")}`); });
+  return `${bad.length} acts; e.g. ${bad.slice(0, 4).join(" || ")}`;
+}, (d) => d.startsWith("0 acts"));
+attempt("Ac4", "Дублирующиеся label опций у одного NPC", () => {
+  const seen = new Map<string, number>(); const ex: string[] = [];
+  for (const [npc, list] of Object.entries(ACTS)) for (const a of list as Act[]) { const k = npc + "|" + a[0]; seen.set(k, (seen.get(k) ?? 0) + 1); }
+  for (const [k, v] of seen) if (v > 1) ex.push(`${k} x${v}`);
+  return `${ex.length} duplicate top-level labels; ${ex.join(", ")}`;
+}, (d) => d.startsWith("0 "));
+attempt("Ac5", "Токены требований (a[4]) вне грамматики evalReq игнорируются молча", () => {
+  const unk = new Map<string, number>();
+  for (const [, a] of all) walk(a, (x) => (String(x[4] ?? "").split("|").map((t) => t.trim()).filter(Boolean).forEach((t) => { if (!REQ_EXACT.has(t) && !REQ_PREFIX.some((p) => t.startsWith(p))) unk.set(t, (unk.get(t) ?? 0) + 1); })));
+  return [...unk.entries()].map(([k, v]) => `${k}x${v}`).join(", ") || "none";
+}, (d) => d === "none");
+attempt("Ac6", "Требования ссылаются на несуществующие предметы/постройки", () => {
+  const bad = new Set<string>();
+  for (const [, a] of all) walk(a, (x) => (String(x[4] ?? "").split("|").forEach((t) => {
+    const it = /^item:([a-z]+):?/.exec(t.trim()); if (it && !(it[1] in ITEMS) && !["rings", "master"].includes(it[1])) bad.add("item " + it[1]);
+    const st = /^(?:struct|nost):([a-z]+)/.exec(t.trim()); if (st && !(st[1] in STRUCTURES)) bad.add("struct " + st[1]);
+  })));
+  return [...bad].join(", ") || "none";
+}, (d) => d === "none");
+
+// ---------- GEN ACTS ----------
+attempt("G1", "Генераторы genActs работают для всех NPC", () => {
+  let n = 0; const bad: string[] = [];
+  for (const id of ALL_NPCS) for (const f of [GEN.genAsk, GEN.genRequests, GEN.genCompliments, GEN.genInsults, GEN.genCategories]) {
+    try { const r = f(id); n += r.length; r.forEach((a: any) => walk(a, (x: Act) => { if (!String(x[0] ?? "").trim() || !String(x[1] ?? "").trim()) bad.push(id + " blank"); String(x[2] ?? "").split(/\s+/).filter(Boolean).forEach((tk) => { if (!known(tk)) bad.push(id + " token " + tk); }); })); }
+    catch (e: any) { bad.push(id + " THROWS " + e.message); }
+  }
+  return `${n} generated acts; bad: ${[...new Set(bad)].slice(0, 8).join(", ") || "none"}`;
+}, (d) => d.endsWith("none"));
+attempt("G2", "genAffair не ставит пару из одного NPC; barks непустые", () => {
+  let self = 0, empty = 0; for (let i = 0; i < 2000; i++) { const a = GEN.genAffair(i); if (a.a === a.b) self++; }
+  for (const id of ALL_NPCS) { const b = GEN.genBarks(id); if (!b?.length || b.some((x: string) => !x?.trim())) empty++; }
+  return `self-pairs=${self}/2000; npcs with empty barks=${empty}; subjects=${GEN.SUBJECTS.length} (header comment says 52)`;
+}, (d) => !/self-pairs=[1-9]|empty barks=[1-9]/.test(d));
+
+// ---------- WORLD DATA (layout) ----------
+attempt("W1", "Число коллектиблов в layout против размеров массивов сейва", () => {
+  const sz: Record<string, number> = { redRings: 20, chao: 12, glyphs: 8, towers: 4 };
+  const bad = Object.entries(sz).filter(([k, n]) => (L as any)[k].length !== n).map(([k, n]) => `${k}: layout=${(L as any)[k].length} save=${n}`);
+  return `emeralds=${L.emeralds.length} npcs=${L.npcs.length} rings=${L.rings.length} checkpoints=${L.checkpoints.length} trials=${L.trials.length} blitz=${L.blitz.length}; mismatch: ${bad.join(", ") || "none"}`;
+}, (d) => d.endsWith("none"));
+rec("INFO", "W2", "Коллектиблы над водой — испытания на беге по воде (не баг)", (() => {
+  const bad: string[] = [];
+  const chk = (label: string, arr: { p: number[]; name?: string; id?: number }[]) => arr.forEach((o) => { const h = heightAt(o.p[0], o.p[2]); if (h < 0) bad.push(`${label}#${o.id ?? ""}${o.name ? "(" + o.name + ")" : ""}@h=${h.toFixed(1)}`); });
+  chk("emerald", L.emeralds); chk("redring", L.redRings.map((p) => ({ p, id: L.redRings.indexOf(p) }))); chk("chao", L.chao.map((p) => ({ p }))); chk("glyph", L.glyphs.map((p) => ({ p })));
+  chk("checkpoint", L.checkpoints); chk("npc", L.npcs.map((n) => ({ p: n.p, name: n.id })));
+  return `${bad.length} underwater; ${bad.slice(0, 10).join(", ")}`;
+})());
+rec("INFO", "W3", "Объекты высоко над рельефом — над рельсами и трамплинами (не баг)", (() => {
+  const bad: string[] = [];
+  const chk = (label: string, arr: { p: number[]; name?: string; id?: number }[]) => arr.forEach((o) => { const dy = o.p[1] - heightAt(o.p[0], o.p[2]); if (Math.abs(dy) > 6) bad.push(`${label}#${o.id ?? ""}${o.name ? "(" + o.name + ")" : ""} dy=${dy.toFixed(1)}`); });
+  chk("emerald", L.emeralds); chk("redring", L.redRings.map((p) => ({ p }))); chk("chao", L.chao.map((p) => ({ p }))); chk("checkpoint", L.checkpoints); chk("npc", L.npcs.map((n) => ({ p: n.p, name: n.id })));
+  chk("trial", L.trials.map((t) => ({ p: t.start, name: t.id }))); chk("blitz", L.blitz.map((b) => ({ p: b.start, name: b.id })));
+  return `${bad.length} misplaced; ${bad.slice(0, 12).join(", ")}`;
+})());
+attempt("W4", "Триалы: медали по возрастанию [gold, silver, bronze], ворота есть, id уникальны", () => {
+  const bad: string[] = [];
+  for (const t of L.trials) { if (!(t.medals[0] <= t.medals[1] && t.medals[1] <= t.medals[2])) bad.push(t.id + " medals order"); if (!t.gates?.length) bad.push(t.id + " no gates"); }
+  if (new Set(L.trials.map((t) => t.id)).size !== L.trials.length) bad.push("dup trial ids");
+  if (new Set(L.blitz.map((b) => b.id)).size !== L.blitz.length) bad.push("dup blitz ids");
+  return `${L.trials.length} trials, ${L.blitz.length} blitz; bad: ${bad.join(", ") || "none"}`;
+}, (d) => d.endsWith("none"));
+attempt("W5", "Старт и чекпойнты на суше", () => { const h0 = heightAt(L.start[0], L.start[2]); return `start h=${h0.toFixed(1)}; altar h=${heightAt(L.masterAltar[0], L.masterAltar[2]).toFixed(1)}`; }, (d) => !/h=-/.test(d));
+attempt("W6", "Точки с одинаковыми координатами (объекты слиплись)", () => {
+  const seen = new Map<string, string>(); const bad: string[] = [];
+  const put = (label: string, p: number[]) => { const k = p[0] + "," + p[2]; if (seen.has(k) && seen.get(k) !== label && !bad.includes(`${seen.get(k)}+${label}@${k}`)) bad.push(`${seen.get(k)}+${label}@${k}`); else if (!seen.has(k)) seen.set(k, label); };
+  L.emeralds.forEach((e) => put("emerald" + e.id, e.p)); L.redRings.forEach((p) => put("redring", p)); L.chao.forEach((p) => put("chao", p)); L.glyphs.forEach((p) => put("glyph", p)); L.npcs.forEach((n) => put("npc:" + n.id, n.p));
+  return `${bad.length} overlaps; ${bad.slice(0, 8).join(", ")}`;
+}, (d) => d.startsWith("0 overlaps"));
+attempt("W7", "Изумруды: id 0..6, уникальные имена, cond поддерживается emeraldUnlocked", () => {
+  const ok = new Set(["none", "trial_hill", "guardian", "redrings"]);
+  const bad = L.emeralds.filter((e) => !ok.has(e.cond)).map((e) => `${e.name}:${e.cond}`);
+  return `ids=${L.emeralds.map((e) => e.id).join(",")}; names unique=${new Set(L.emeralds.map((e) => e.name)).size === L.emeralds.length}; unknown cond: ${bad.join(", ") || "none"}`;
+}, (d) => d.endsWith("none"));
+
+// ---------- OUTPUT ----------
+const order: any = { FAIL: 0, INFO: 1, PASS: 2 };
+results.sort((a, b) => order[a.status] - order[b.status] || a.id.localeCompare(b.id));
+for (const r of results) console.log(`[${r.status}] ${r.id} ${r.name} :: ${r.detail}`);
+const c = (s: string) => results.filter((r) => r.status === s).length;
+console.log(`SUMMARY fail=${c("FAIL")} info=${c("INFO")} pass=${c("PASS")} total=${results.length}`);

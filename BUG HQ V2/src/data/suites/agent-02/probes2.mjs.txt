@@ -1,0 +1,96 @@
+import { launch, open, play, text, sleep, lite, frames } from "./harness.mjs";
+const browser = await launch();
+const only = process.argv.slice(2);
+const out = (id, o) => console.log(id.padEnd(5), JSON.stringify(o));
+const fresh = async () => { const p = await open(browser); await play(p); await lite(p); await frames(p, 5); return p; };
+async function withSave(mut) {
+  const p = await fresh();
+  const s = await p.evaluate(() => JSON.parse(window.__qa.game.exportSaveNow()));
+  s.settings.shadows = false; s.settings.scale = 0.3; mut(s); await p.close();
+  return open(browser, JSON.stringify(s));
+}
+const click = (p, re) => p.evaluate((src) => { const b = [...document.querySelectorAll("button")].find((x) => new RegExp(src).test(x.textContent)); b?.click(); return !!b; }, re);
+const probes = {
+  async B01() {
+    const p = await fresh();
+    await p.evaluate(() => { window.__qa.game.save.stats.rings = 4321; window.__qa.game.persist(); });
+    await p.keyboard.press("Escape"); await frames(p, 4); await sleep(500); await click(p, "Import Save"); await sleep(500);
+    await p.type("textarea", '{"emeralds":1,"social":1}');
+    await Promise.all([p.waitForNavigation({ timeout: 60000 }), click(p, "Load this save")]);
+    await p.waitForFunction(() => window.__qa?.game?.hud, { timeout: 60000 });
+    out("B01", { ringsAfterImport: await p.evaluate(() => window.__qa.game.save.stats.rings) });
+  },
+  async B05() {
+    const p = await fresh();
+    const setup = () => p.evaluate(() => { const g = window.__qa.game; g.save.social.carriedEmeralds = [0]; g.p.set(-430, -3, 100); g.vel.set(0, 0, 0); g.grounded = false; g.invuln = 0; const e = g.ents.find((x) => x.kind === "emerald" && x.id === 0); e.alive = false; });
+    await setup(); await frames(p, 45);
+    out("B05b", await p.evaluate(() => { const g = window.__qa.game; const e = g.ents.find((x) => x.kind === "emerald" && x.id === 0); return { droppedAt: e.pos.toArray().map((v) => +v.toFixed(1)), alive: e.alive }; }));
+  },
+  async B08() {
+    const p = await fresh();
+    await p.evaluate(() => { const g = window.__qa.game; for (const k of ["parts", "chilidog", "flower", "apple", "fish"]) g.giveItem(k, 1); });
+    await frames(p, 65);
+    out("B08", { inv: await p.evaluate(() => window.__qa.game.inv), completedMissions: await p.evaluate(() => window.__qa.game.save.missions.map((v, i) => (v ? i : -1)).filter((i) => i >= 0)) });
+  },
+  async B10() {
+    const p = await withSave((s) => { s.social.worldEvents = "abc"; });
+    await play(p); await frames(p, 40);
+    const a = await p.evaluate(() => ({ saved: JSON.parse(localStorage.getItem("lowpoly-sonic-emerald-plains-v1")).stats.playTime, live: window.__qa.game.save.stats.playTime }));
+    p.errors.length = 0; const f0 = await p.evaluate(() => window.__qa.game.frame); await frames(p, 10); const errs = p.errors.length;
+    await p.keyboard.press("KeyM");
+    const flips = await p.evaluate(async () => { const g = window.__qa.game; let n = 0, last = g.showBigMap; for (let i = 0; i < 12; i++) { await new Promise((r) => requestAnimationFrame(r)); if (g.showBigMap !== last) n++; last = g.showBigMap; } return n; });
+    await p.keyboard.press("Escape"); await frames(p, 6); await sleep(1500);
+    out("B10", { errorsPer10Frames: errs, saved: a, mapFlipsIn12Frames: flips, pausedAfterOneEsc: await p.evaluate(() => window.__qa.game.paused), pauseMenu: /PAUSED/.test(await text(p)) });
+  },
+  async B19() {
+    const p = await fresh();
+    for (const [n, x, z] of [["spireBase", 402, -110], ["silverHome", 398, -98]]) {
+      await p.evaluate((x, z) => { const g = window.__qa.game; g.save.social.quest = { id: "q_silver", step: 1, base: {} }; window.__qa.tp(x, z); }, x, z);
+      await frames(p, 45);
+      out("B19", await p.evaluate((n) => { const g = window.__qa.game; return { at: n, region: g.hud.region, questStepIndex: g.save.social.quest?.step }; }, n));
+    }
+  },
+  // ---------- новые находки ----------
+  async N_boostDialog() {
+    const p = await fresh();
+    await p.evaluate(() => window.__qa.tp(60, 40)); await frames(p, 10);
+    await p.keyboard.down("KeyW"); await p.keyboard.down("ShiftLeft"); await frames(p, 10);
+    await p.evaluate(() => { const g = window.__qa.game; g.openDialog(g.ents.find((e) => e.npcId === "tails")); });
+    await p.keyboard.up("ShiftLeft"); await p.keyboard.up("KeyW"); await frames(p, 4);
+    const a = await p.evaluate(() => { const g = window.__qa.game; return { x: g.p.x, z: g.p.z }; }); await frames(p, 30);
+    out("Ndlg", await p.evaluate((a) => { const g = window.__qa.game; return { dialogOpen: !!g.dialog, shiftHeld: g.input.held.boost, boosting: g.boosting, speedKmh: Math.round(Math.hypot(g.vel.x, g.vel.z) * 4.2), movedWhileTalking: Math.round(Math.hypot(g.p.x - a.x, g.p.z - a.z)), boostGauge: Math.round(g.boost) }; }, a));
+  },
+  async N_boostInventory() {
+    const p = await fresh();
+    await p.evaluate(() => window.__qa.tp(60, 40)); await frames(p, 10);
+    await p.keyboard.down("KeyW"); await p.keyboard.down("ShiftLeft"); await frames(p, 10);
+    await p.keyboard.press("KeyI"); await frames(p, 2);
+    await p.keyboard.up("ShiftLeft"); await p.keyboard.up("KeyW"); await frames(p, 30);
+    out("Ninv", await p.evaluate(() => { const g = window.__qa.game; return { inventoryOpen: g.inventoryOpen, shiftHeld: g.input.held.boost, boosting: g.boosting, speedKmh: Math.round(Math.hypot(g.vel.x, g.vel.z) * 4.2), boostGauge: Math.round(g.boost) }; }));
+  },
+  async N_guards() {
+    const p = await withSave((s) => { s.social.bankEmeralds = [1, 3, 4]; });
+    out("Ngrd", await p.evaluate(() => { const g = window.__qa.game; return ["shadow", "blaze", "silver"].map((id) => { const e = g.ents.find((x) => x.npcId === id); return { id, sentToGuard: !!e.visitTarget, forever: e.visitT > 1000, bark: e.bark }; }); }));
+  },
+  async N_emCount() {
+    const p = await withSave((s) => { s.social.bankEmeralds = [0, 1, 3, 4, 6]; s.social.rel.tails.affinity = 90; });
+    await play(p); await frames(p, 5);
+    out("Ncnt", await p.evaluate(() => { const g = window.__qa.game; g.openDialog(g.ents.find((e) => e.npcId === "tails")); const found = []; const walk = (l) => l.forEach((a) => { if (/next Chaos Emerald/.test(a[0])) found.push(a[0]); a[3] && walk(a[3]); }); walk(g.dlgLevel); return { banked: g.save.social.bankEmeralds.length, menuOption: found }; }));
+  },
+  async N_warpTrial() {
+    const p = await fresh();
+    out("Nwrp", await p.evaluate(() => { const g = window.__qa.game; g.startTrial("hill"); g.warpTo(0, 40, "Emerald Plaza"); const afterWarp = !!g.challenge; g.rings = 0; g.invuln = 0; g.hurt(g.p.clone()); return { challengeAliveAfterWarp: afterWarp, dead: g.state === "dead", challengeAliveAfterDeath: !!g.challenge }; }));
+  },
+  async N_slowmo() {
+    const p = await open(browser); await play(p); await frames(p, 3);
+    const read = () => p.evaluate(() => ({ t: window.__qa.game.playTime, f: window.__qa.game.frame, w: performance.now() / 1000 }));
+    const a = await read(); await sleep(8000); const b = await read();
+    out("Nfps", { fps: +((b.f - a.f) / (b.w - a.w)).toFixed(1), wallSeconds: +(b.w - a.w).toFixed(1), gameSeconds: +(b.t - a.t).toFixed(2) });
+  },
+};
+for (const [id, fn] of Object.entries(probes)) {
+  if (only.length && !only.includes(id)) continue;
+  try { await fn(); } catch (e) { out(id, { PROBE_ERROR: String(e.message).slice(0, 160) }); }
+  for (const pg of (await browser.pages()).slice(1)) await pg.close().catch(() => {});
+}
+await browser.close();

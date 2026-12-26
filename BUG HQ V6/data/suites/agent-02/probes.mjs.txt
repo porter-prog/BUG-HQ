@@ -1,0 +1,128 @@
+import { launch, open, play, text, sleep, KEY } from "./harness.mjs";
+const browser = await launch();
+const only = process.argv.slice(2);
+const G = "window.__qa.game";
+const out = (id, o) => console.log(id.padEnd(5), JSON.stringify(o));
+const fresh = async () => { const p = await open(browser); await play(p); return p; };
+/** Берёт сейв свежей игры, мутирует и перезагружает вкладку. */
+async function withSave(mut) {
+  const p = await fresh();
+  const s = await p.evaluate(() => JSON.parse(window.__qa.game.exportSaveNow()));
+  mut(s); await p.close();
+  return open(browser, JSON.stringify(s));
+}
+const click = (p, re) => p.evaluate((src) => { const b = [...document.querySelectorAll("button")].find((x) => new RegExp(src).test(x.textContent)); b?.click(); return !!b; }, re);
+const probes = {
+  async B01() {
+    const p = await fresh();
+    await p.evaluate(() => { window.__qa.game.save.stats.rings = 4321; window.__qa.game.persist(); });
+    await p.keyboard.press("Escape"); await sleep(700); await click(p, "Import Save"); await sleep(300);
+    await p.type("textarea", '{"emeralds":1,"social":1}'); await click(p, "Load this save"); await sleep(4000);
+    out("B01", { ringsAfterImport: await p.evaluate(() => window.__qa?.game?.save.stats.rings) });
+  },
+  async B03() {
+    const p = await withSave((s) => { s.social.raidFlags = 5; });
+    out("B03", { screen: (await text(p)).slice(0, 170), errors: p.errors.slice(0, 1) });
+  },
+  async B04() {
+    const p = await withSave((s) => { s.social.cagedEmeralds = [{ em: 0, x: 60, z: 60 }]; });
+    await play(p);
+    out("B04", await p.evaluate(() => { const g = window.__qa.game; const e = g.ents.find((x) => x.kind === "emerald" && x.id === 0); return { worldGemAlive: e.alive, fieldCages: g.cageObjs.size }; }));
+  },
+  async B05() {
+    const p = await fresh();
+    const r = await p.evaluate(async () => {
+      const g = window.__qa.game, nap = (ms) => new Promise((r) => setTimeout(r, ms));
+      const take = () => { g.save.social.carriedEmeralds = [0]; const e = g.ents.find((x) => x.kind === "emerald" && x.id === 0); e.alive = false; e.obj.visible = false; return e; };
+      let e = take(); g.p.set(1262, 3, 0); g.vel.set(0, 0, 0); await nap(600);
+      const edge = { dropR: Math.round(Math.hypot(e.pos.x, e.pos.z)), y: +e.pos.y.toFixed(1), alive: e.alive };
+      await nap(2000); e = take(); g.p.set(-430, -1, 100); g.vel.set(0, 0, 0); g.grounded = false; g.invuln = 0; await nap(2600);
+      const lake = { y: +e.pos.y.toFixed(1), alive: e.alive };
+      // пробуем забрать из озера: ставим Соника на поверхность воды прямо над камнем
+      g.p.set(e.pos.x, 0.2, e.pos.z); g.vel.set(40, 0, 0); g.grounded = true; await nap(120);
+      return { edge, lake, pickedUpFromSurface: g.save.social.carriedEmeralds.includes(0) };
+    });
+    out("B05", r);
+  },
+  async B07() {
+    const p = await fresh();
+    const before = await p.evaluate(() => { const g = window.__qa.game; for (const [k, n] of Object.entries(g.inv)) g.takeItem(k, n); g.persist(); return { ...g.save.social.inv }; });
+    await p.reload(); await p.waitForFunction(() => window.__qa?.game?.hud, { timeout: 60000 });
+    out("B07", { afterSpendingAll: before, afterReload: await p.evaluate(() => window.__qa.game.save.social.inv) });
+  },
+  async B08() {
+    const p = await fresh();
+    await p.evaluate(() => { const g = window.__qa.game; for (const k of ["parts", "chilidog", "flower", "apple", "fish"]) g.giveItem(k, 1); });
+    await sleep(1500);
+    out("B08", { masterThiefAwarded: (await p.evaluate(() => JSON.parse(window.__qa.game.exportSaveNow()).missions))[41], toasts: await p.evaluate(() => window.__qa.game.toasts.map((t) => t.text).filter((t) => /MISSION/.test(t))) });
+  },
+  async B09() {
+    const p = await fresh();
+    await p.evaluate(() => window.__qa.game.save.social.worldEvents.unshift("Sonic destroyed an Egg Carrier!")); await sleep(1500);
+    const r = await p.evaluate(() => { const g = window.__qa.game; const got = g.toasts.some((t) => /Carrier Down/.test(t.text)); for (let i = 0; i < 30; i++) g.save.social.worldEvents.unshift("later " + i); g.save.social.worldEvents.length = 25; g.persist(); return got; });
+    await p.reload(); await p.waitForFunction(() => window.__qa?.game?.hud, { timeout: 60000 });
+    out("B09", { awardedWithin1s: r, keptAfter30EventsAndReload: await p.evaluate(() => window.__qa.game.save.missions.filter(Boolean).length) });
+  },
+  async B10() {
+    const p = await withSave((s) => { s.social.worldEvents = "abc"; });
+    await play(p); await sleep(1000);
+    const a = await p.evaluate(() => ({ t: window.__qa.game.save.stats.playTime, f: window.__qa.game.frame }));
+    p.errors.length = 0; await sleep(1000); const perSec = p.errors.length;
+    await p.keyboard.press("KeyM"); const flips = await p.evaluate(async () => { const g = window.__qa.game; let n = 0, last = g.showBigMap; for (let i = 0; i < 20; i++) { await new Promise((r) => requestAnimationFrame(r)); if (g.showBigMap !== last) n++; last = g.showBigMap; } return n; });
+    await p.keyboard.press("Escape"); await sleep(1500);
+    out("B10", { errorsPerSec: perSec, err: p.errors[0]?.slice(0, 70), mapFlipsIn20Frames: flips, pausedAfterOneEsc: await p.evaluate(() => window.__qa.game.paused), pauseMenu: /PAUSED/.test(await text(p)), framesRunning: a.f });
+  },
+  async B11() {
+    const p = await withSave((s) => { s.social.companion = "nobody"; });
+    await play(p); await p.keyboard.press("Escape"); await sleep(700); await click(p, "^characters$"); await sleep(700);
+    out("B11", { visibleTextLength: (await text(p)).trim().length, err: p.errors.find((e) => /name/.test(e))?.slice(0, 80) });
+  },
+  async B12() {
+    const p = await withSave((s) => { s.social.bankEmeralds = [0, 1, 2, 3, 4, 5, 6]; s.stats.playTime = 100; });
+    out("B12", { title: /Emeralds \d\/7/.exec(await text(p))?.[0] });
+  },
+  async B13() {
+    const p = await fresh();
+    out("B13", await p.evaluate(async () => { const g = window.__qa.game; g.startTrial("hill"); const c = g.challenge; c.t = c.medals[2] + 3; c.gate = c.gates.length - 1; const q = c.gates[c.gate]; g.p.set(q.x, q.y + 3, q.z); g.vel.set(0, 0, 0); await new Promise((r) => setTimeout(r, 500)); return { finished: !g.challenge, trialsRecord: g.save.trials.hill ?? null }; }));
+  },
+  async B14() {
+    const p = await fresh(); await p.keyboard.press("Escape"); await sleep(700); await click(p, "Import Save"); await sleep(300);
+    await p.type("textarea", "abc"); await p.keyboard.press("ArrowLeft"); await p.keyboard.press("ArrowLeft"); await p.keyboard.type("X"); await p.keyboard.press("Space");
+    const v = await p.$eval("textarea", (t) => t.value); await p.keyboard.press("Escape"); await sleep(900);
+    out("B14", { typed: v, expectedNormally: "aXbc + space", afterEsc_paused: await p.evaluate(() => window.__qa.game.paused), modalStillOpen: !!(await p.$("textarea")) });
+  },
+  async B18() {
+    const p = await fresh();
+    out("B18", await p.evaluate(async () => { const g = window.__qa.game, nap = (ms) => new Promise((r) => setTimeout(r, ms)); const e = g.ents.find((x) => x.kind === "motobug"); g.rings = 30; g.p.copy(e.pos); g.p.x += 6; g.showBigMap = true; let min = 30; for (let i = 0; i < 40; i++) { await nap(100); min = Math.min(min, g.rings); } return { ringsStart: 30, minRingsWithMapOpen: min }; }));
+  },
+  async B19() {
+    const p = await fresh();
+    out("B19", await p.evaluate(async () => { const g = window.__qa.game, nap = (ms) => new Promise((r) => setTimeout(r, ms)); const res = {}; for (const [n, x, z] of [["spireBase", 402, -110], ["silverHome", 398, -98], ["spireTop", 374, -114]]) { g.save.social.quest = { id: "q_silver", step: 1, base: {} }; g.tp; window.__qa.tp(x, z); if (n === "spireTop") g.p.y = 161; await nap(900); res[n] = { region: g.hud.region, stepNow: g.save.social.quest?.step }; } return res; }));
+  },
+  async B20() {
+    const p = await fresh();
+    out("B20", await p.evaluate(() => { const g = window.__qa.game; const res = {}; for (const id of ["blaze", "silver"]) { g.save.social.rel[id].affinity = 90; const npc = g.ents.find((e) => e.npcId === id); g.openDialog(npc); const labels = []; const walk = (l, path) => l.forEach((a) => { if (/join your run/.test(a[0])) labels.push(path + a[0]); if (a[3]) walk(a[3], path + a[0].slice(0, 25) + " > "); }); walk(g.dlgLevel, ""); res[id] = labels; g.dialog = null; } return res; }));
+  },
+  async B22() {
+    const p = await open(browser);
+    await p.evaluate(() => { window.__osc = 0; const o = AudioContext.prototype.createOscillator; AudioContext.prototype.createOscillator = function () { window.__osc++; return o.call(this); }; });
+    await p.mouse.click(5, 5); await play(p); await sleep(1500);
+    await p.keyboard.press("Escape"); await sleep(500); const a = await p.evaluate(() => window.__osc); await sleep(20000);
+    const burst = await p.evaluate(async () => { const c = window.__osc; [...document.querySelectorAll("button")].find((b) => b.textContent === "Resume").click(); for (let i = 0; i < 2; i++) await new Promise((r) => requestAnimationFrame(r)); return window.__osc - c; });
+    out("B22", { oscillatorsBeforePause: a, createdInFirst2FramesAfter20sPause: burst });
+  },
+  async B23() {
+    const p = await fresh(); await sleep(1500);
+    out("B23", await p.evaluate(async () => { const g = window.__qa.game; let n = 0; const proto = WebGL2RenderingContext.prototype, o = proto.compileShader; proto.compileShader = function (s) { n++; return o.call(this, s); }; const t0 = performance.now(); for (let i = 0; i < 20; i++) { g.save.settings.music = 0.3 + i / 100; g.applySettings(); g.render(); } const ms = (performance.now() - t0) / 20; proto.compileShader = o; const t1 = performance.now(); for (let i = 0; i < 20; i++) g.render(); return { shaderCompilesFor20SliderTicks: n, msPerTickWithApply: +ms.toFixed(1), msPlainRender: +((performance.now() - t1) / 20).toFixed(1) }; }));
+  },
+  async B27() {
+    const p = await open(browser); await click(p, "^Controls$"); await sleep(500);
+    const t = await text(p); out("B27", { paused: /PAUSED/.test(t) });
+  },
+};
+for (const [id, fn] of Object.entries(probes)) {
+  if (only.length && !only.includes(id)) continue;
+  try { await fn(); } catch (e) { out(id, { PROBE_ERROR: String(e.message).slice(0, 160) }); }
+  for (const pg of (await browser.pages()).slice(1)) await pg.close().catch(() => {});
+}
+await browser.close();

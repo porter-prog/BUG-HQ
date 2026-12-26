@@ -1,0 +1,28 @@
+// Агент №4, B-34: строго N вызовов update(1/N) на отрезке 3 с, штатный цикл игры остановлен.
+import { launch, open, play, lite, frames, sleep } from "./harness.mjs";
+const browser = await launch();
+const out = (id, o) => console.log(id.padEnd(8), JSON.stringify(o));
+const fresh = async () => { const p = await open(browser); await play(p); await lite(p); await frames(p, 3); return p; };
+async function run(fps, real) {
+  const p = await fresh();
+  const r = await p.evaluate(async (f, isReal) => {
+    const g = window.__qa.game, nap = (ms) => new Promise((r) => setTimeout(r, ms));
+    if (g.raf) cancelAnimationFrame(g.raf);
+    g.running = true; g.render = () => {}; g.animateWorld = () => {}; g.animateSonic = () => {}; g.updateCamera = () => {}; g.updateParticles = () => {}; g.drawMinimap = () => {}; g.updatePrompts = () => {};
+    g.input.keys.clear(); g.input.held.boost = false; g.boosting = false; g.super = false;
+    g.p.set(150, 8, 40); g.vel.set(0, 0, 0); g.grounded = true; g.state = "normal"; g.invuln = 1000;
+    g.save.stats.distance = 0; g.shoes = 20; g.rings = 30; g.super = true; g.superDrain = 0;
+    g.save.stats.playTime = 0;
+    const dt = isReal ? 0.05 : 1 / f;
+    const n = Math.round(3 / dt);
+    g.input.keys.add("KeyD");
+    const x0 = g.p.x; let maxSp = 0;
+    for (let i = 0; i < n; i++) { g.update(dt); maxSp = Math.max(maxSp, Math.hypot(g.vel.x, g.vel.z)); }
+    g.input.keys.delete("KeyD");
+    return { fps: isReal ? "dt=0.05" : f, updates: n, kmhShown: Math.round(g.hud.speed * 4.2), xMoved: +(g.p.x - x0).toFixed(1), distanceStat: +g.save.stats.distance.toFixed(1), playTime: +g.save.stats.playTime.toFixed(2), superRingsLost: 30 - g.rings, shoesLeft: +g.shoes.toFixed(2), grounded: g.grounded, maxSpeedUnits: +maxSp.toFixed(1) };
+  }, fps, real);
+  await p.close(); return r;
+}
+for (const f of [60, 30, 15, 5]) out("B34", await run(f, false));
+out("B34", await run(0, true));
+await browser.close();

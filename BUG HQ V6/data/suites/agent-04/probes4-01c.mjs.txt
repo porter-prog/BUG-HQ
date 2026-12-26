@@ -1,0 +1,13 @@
+import { launch, open, play, lite, frames, sleep, text, KEY } from "./harness.mjs";
+const browser = await launch();
+const out = (id, o) => console.log(id.padEnd(8), JSON.stringify(o));
+const click = (p, re) => p.evaluate((src) => { const b = [...document.querySelectorAll("button")].find((x) => new RegExp(src).test(x.textContent)); b?.click(); return !!b; }, re);
+const p = await open(browser); await p.setViewport({ width: 800, height: 480 });
+await play(p); await p.evaluate(() => { const g = window.__qa.game; g.save.stats.rings = 321; g.save.stats.badniks = 17; g.persist(); });
+const before = await p.evaluate((k) => ({ rings: window.__qa.game.save.stats.rings, storedRings: JSON.parse(localStorage.getItem(k)).stats.rings, started: window.__qa.game.save.stats.playTime > 0 }), KEY);
+await p.keyboard.press("Escape"); await sleep(1200); await click(p, "Import Save"); await sleep(600);
+await p.type("textarea", '{"emeralds":"нет","social":[]}');
+await Promise.all([p.waitForNavigation({ timeout: 90000 }), click(p, "Load this save")]);
+await p.waitForFunction(() => window.__qa?.game?.hud, { timeout: 90000 }); await sleep(800);
+out("B01c", { before, after: await p.evaluate((k) => ({ rings: window.__qa.game.save.stats.rings, badniks: window.__qa.game.save.stats.badniks, stored: localStorage.getItem(k) }), KEY), startButton: /START ADVENTURE/.test(await text(p)), dialogs: p.dialogs });
+await p.close(); await browser.close();

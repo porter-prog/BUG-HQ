@@ -1,0 +1,58 @@
+// Агент №4: замеры игровой логики без рендера (animateWorld/render/HUD отключены, игровая логика — настоящая).
+import { launch, open, play, lite, frames, sleep } from "./harness.mjs";
+const browser = await launch();
+const out = (id, o) => console.log(id.padEnd(8), JSON.stringify(o));
+const fresh = async () => { const p = await open(browser); await play(p); await lite(p); await frames(p, 3); return p; };
+/** Дешёвый профиль: пустышки для визуальных подсистем и точный «виртуальный таймер» ровно fps раз в секунду. */
+const setup = (p, fps) => p.evaluate((f) => {
+  const g = window.__qa.game;
+  g.render = () => {}; g.animateWorld = () => {}; g.animateSonic = () => {}; g.updateCamera = () => {}; g.updateParticles = () => {}; g.drawMinimap = () => {}; g.updatePrompts = () => {};
+  if (window.__vt) clearInterval(window.__vt);
+  g.__n = 0; g.__fr = []; window.__err = null;
+  window.__fps = f; window.__vt = setInterval(() => { try { const t = performance.now(); g.update(1 / f); g.__fr.push(performance.now() - t); g.__n++; } catch (e) { window.__err = String(e.message); } }, 1000 / f);
+  window.__cost = () => { const a = g.__fr.splice(0); a.sort((x, y) => x - y); return a.length ? { n: a.length, medianMs: +a[a.length >> 1].toFixed(3), maxMs: +a[a.length - 1].toFixed(2) } : null; };
+  return true;
+}, fps);
+
+let p = await fresh(); await setup(p, 60);
+out("COST", await p.evaluate(async () => { await new Promise((r) => setTimeout(r, 3000)); return { perUpdate: window.__cost(), err: window.__err }; }));
+
+// ---------- B-32 ----------
+for (const fps of [30, 60, 144]) {
+  await setup(p, fps);
+  out("B32@" + fps, await p.evaluate(async () => {
+    const g = window.__qa.game, nap = (ms) => new Promise((r) => setTimeout(r, ms));
+    g.input.keys.clear(); g.input.held.spin = false; g.input.held.boost = false; g.boosting = false; g.charging = false; g.spinCharge = 0;
+    g.p.set(150, 8, 40); g.vel.set(0, 0, 0); g.grounded = true; g.state = "normal";
+    await nap(200);
+    const n0 = g.__n; g.input.held.spin = true;
+    const t0 = performance.now(); let reached = null, atFrame = 0;
+    while (performance.now() - t0 < 6000) { if (g.charging && g.spinCharge >= 1 && reached === null) { reached = (performance.now() - t0) / 1000; atFrame = g.__n - n0; break; } await nap(2); }
+    const res = { wallSecToFullCharge: reached === null ? null : +reached.toFixed(2), charge: +g.spinCharge.toFixed(3), gameUpdates: g.__n - n0, updatesWhileCharging: atFrame, charging: g.charging, err: window.__err };
+    g.input.held.spin = false; g.charging = false; g.spinCharge = 0;
+    return res;
+  }));
+}
+
+// ---------- B-34 ----------
+for (const fps of [60, 30, 15, 5]) {
+  await setup(p, fps);
+  out("B34@" + fps, await p.evaluate(async () => {
+    const g = window.__qa.game, nap = (ms) => new Promise((r) => setTimeout(r, ms));
+    g.input.keys.clear(); g.input.held.boost = false; g.boosting = false; g.super = false;
+    g.p.set(150, 8, 40); g.vel.set(0, 0, 0); g.grounded = true; g.state = "normal"; g.invuln = 1000;
+    g.save.stats.distance = 0; g.shoes = 20; g.rings = 30; g.super = true; g.superDrain = 0; g.boost = 0; g.boosting = true;
+    g.save.social.quest = { id: "q_tails", step: 2, base: { rings: g.save.stats.rings } }; g.addRings(39);
+    g.rings += 0;
+    const n0 = g.__n, r0 = g.rings, b0 = g.boost, pt0 = g.save.stats.playTime, sp0 = g.save.stats.rings, x0 = g.p.x;
+    g.input.keys.add("KeyD");
+    const t0 = performance.now(); await nap(5000); const wall = (performance.now() - t0) / 1000;
+    g.input.keys.delete("KeyD");
+    const res = { wallSec: +wall.toFixed(2), updates: g.__n - n0, dtAppliedPerUpdate: +(1 / fps).toFixed(3), kmhShown: Math.round(g.hud.speed * 4.2),
+      xMoved: +(g.p.x - x0).toFixed(1), fps: window.__fps, distanceStat: +g.save.stats.distance.toFixed(1), realKmhOfMovement: +(((g.p.x - x0) / wall) * 4.2).toFixed(0),
+      playTimeGained: +(g.save.stats.playTime - pt0).toFixed(2), superRingsLost: r0 - g.rings, shoesLeft: +g.shoes.toFixed(2), boostRefilled: +(g.boost - b0).toFixed(1),
+      questStepNow: g.save.social.quest ? g.save.social.quest.step : "quest finished", grounded: g.grounded, err: window.__err };
+    g.super = false; g.boosting = false; return res;
+  }));
+}
+await browser.close();

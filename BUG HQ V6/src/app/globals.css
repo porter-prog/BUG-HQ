@@ -1,0 +1,156 @@
+@import "tailwindcss";
+
+@theme {
+  --color-paper: #f6f3ea;
+  --color-paper-2: #ece6d6;
+  --color-paper-3: #e1d9c5;
+  --color-ink: #152238;
+  --color-ink-2: #3b4a63;
+  --color-ink-3: #5a6a82;
+  --color-line: #d8d0bf;
+  --color-blue: #0b57d0;
+  --color-blue-deep: #083c96;
+  --color-blue-soft: #e2eafa;
+  --color-ring: #f2c200;
+  --color-crit: #b3122e;
+  --color-high: #c84008;
+  --color-med: #8f5c08;
+  --color-low: #2a7052;
+  --color-code: #1b2436;
+  --font-display: "Arial Black", "Helvetica Neue", Arial, "Noto Sans", "Segoe UI", sans-serif;
+  --font-sans: "Inter", "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans", system-ui, sans-serif;
+  --font-mono: ui-monospace, "JetBrains Mono", "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+}
+
+html {
+  scroll-behavior: smooth;
+  scroll-padding-top: 16px;
+}
+
+body {
+  margin: 0;
+  background-color: var(--color-paper);
+  background-image: radial-gradient(#e6dfcd 0.9px, transparent 0.9px);
+  background-size: 22px 22px;
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  font-size: 15px;
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+::selection {
+  background: #f7d94c;
+  color: var(--color-ink);
+}
+
+/*
+ * Display title in the style of the game's own logo: navy outline + sky-blue gradient fill.
+ * The real text only reserves space (transparent). ::before draws the outline underneath,
+ * ::after draws the gradient fill on top. This order works in every browser, unlike
+ * text-stroke over a clipped background (the stroke would cover the fill).
+ */
+.stroke-title {
+  position: relative;
+  isolation: isolate;
+  display: block;
+  width: fit-content;
+  padding-right: 0.12em; /* italic overhang of the last letter */
+  margin-left: 0.06em; /* italic overhang of the first letter */
+  font-family: var(--font-display);
+  font-weight: 900;
+  font-style: italic;
+  letter-spacing: -0.035em;
+  line-height: 0.94;
+  color: transparent;
+}
+.stroke-title::before,
+.stroke-title::after {
+  content: attr(data-text);
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.stroke-title::before {
+  z-index: -1;
+  color: #0a1f66;
+  -webkit-text-stroke: 8px #0a1f66;
+}
+.stroke-title::after {
+  z-index: 1;
+  color: transparent;
+  background: linear-gradient(180deg, #93d2ff 0%, #2f7dff 55%, #0a4fd0 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+}
+
+.codeblock {
+  margin: 0;
+  overflow-x: auto;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--color-code);
+  color: #e6edf7;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.6;
+  white-space: pre;
+  tab-size: 2;
+  scrollbar-width: thin;
+  scrollbar-color: #4a5770 transparent;
+}
+
+.scroll-thin {
+  scrollbar-width: thin;
+  scrollbar-color: #c9c0ab transparent;
+}
+
+.num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+@media print {
+  html {
+    background: #fff;
+  }
+  body {
+    background-image: none;
+    background-color: #fff;
+  }
+  .no-print {
+    display: none !important;
+  }
+  .bug-card {
+    break-inside: avoid;
+    box-shadow: none !important;
+  }
+  .codeblock {
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+}
+
+@layer components {
+  .btn { border-radius: 10px; border: 1px solid var(--color-line); background: #fff; padding: 6px 12px; font-size: 13px; font-weight: 700; cursor: pointer; }
+  .btn:hover { background: var(--color-paper-2); }
+  .btn-primary { border-color: var(--color-blue); background: var(--color-blue); color: #fff; }
+  .btn-primary:hover { background: var(--color-blue-deep); }
+  .btn-sm { padding: 3px 9px; font-size: 12px; }
+  .cap { font-size: 12px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.06em; color: var(--color-ink-3); }
+  .field { border-radius: 8px; border: 1px solid var(--color-line); background: #fff; padding: 6px 10px; font-size: 14px; }
+}

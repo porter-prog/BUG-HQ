@@ -1,0 +1,57 @@
+// Агент №4, B-36 (N3-01): Tool Kit — свои, союзные и вражеские постройки; союз с Эггманом; расход.
+import { launch, open, play, lite, frames, sleep } from "./harness.mjs";
+import { mkdirSync } from "node:fs";
+mkdirSync("/tmp/shots4", { recursive: true });
+const browser = await launch();
+const out = (id, o) => console.log(id.padEnd(8), JSON.stringify(o));
+const fresh = async () => { const p = await open(browser); await play(p); await lite(p); await frames(p, 4); return p; };
+let p = await fresh();
+out("B36", await p.evaluate(async () => {
+  const g = window.__qa.game, nap = (ms) => new Promise((r) => setTimeout(r, ms));
+  const res = { cases: {} };
+  const near = (st) => { g.input.keys.clear(); g.p.set(st.s.x + 5, st.s.y + 1, st.s.z + 5); g.vel.set(0, 0, 0); g.grounded = true; };
+  const kit = (st, label) => {
+    if (!st) { res.cases[label] = "not built"; return; }
+    near(st);
+    const b = { hp: st.s.hp, tool: g.itemCount("tool") };
+    g.useItem("tool");
+    res.cases[label] = { owner: st.s.owner, kind: st.s.kind, hpBefore: b.hp, hpAfter: st.s.hp, toolBefore: b.tool, toolAfter: g.itemCount("tool"), toast: g.toasts.slice(-1)[0]?.text };
+  };
+  const build = (kind, owner, x, z, frac) => {
+    const n0 = g.structs.length, t0 = g.toasts.length;
+    window.__qa.build(kind, owner);
+    const st = g.structs.length > n0 ? g.structs[g.structs.length - 1] : null;
+    if (!st) { res.buildFails = res.buildFails || []; res.buildFails.push({ kind, owner, toasts: g.toasts.slice(t0).map((t) => t.text) }); return null; }
+    st.s.built = true; st.s.x = x; st.s.z = z; st.obj.position.x = x; st.obj.position.z = z; st.s.y = Math.max(10, st.s.y);
+    st.s.hp = Math.round(g.STRUCT ? 0 : st.s.hp * frac); return st;
+  };
+  res.factionStart = g.save.social.faction; g.save.social.lowProfile = false;   // без этого structSite не ставит постройки Эггмана ближе 180u от домов героев
+  g.giveItem("tool", 2);
+  kit(build("workshop", "tails", 40, 40, 0.4), "own_tails_workshop");
+  kit(build("house", "tails", 100, 40, 0.5), "own_tails_house");
+  kit(build("garden", "cream", 160, 40, 0.5), "ally_cream_garden");
+  kit(build("base", "eggman", 200, 0, 0.3), "egg_base_hero_faction");
+  kit(build("turret", "eggman", 260, 0, 0.5), "egg_turret");
+  kit(build("mine", "eggman", 320, 0, 0.5), "egg_mine");
+  kit(build("factory", "eggman", 380, 0, 0.5), "egg_factory");
+  res.toolsLeft = g.itemCount("tool");
+  const base = g.structs.find((s) => s.s.kind === "base"); const hp0 = base.s.hp;
+  for (let i = 0; i < 20; i++) { g.p.set(base.s.x + 2, base.s.y + 1, base.s.z + 2); g.vel.set(30, 0, 0); g.ball = true; g.playerStrikes(0.05); }
+  g.ball = false;
+  res.sonicAttackOnEggBase = { hpBefore: hp0, hpAfter: base.s.hp, faction: g.save.social.faction };
+  return res;
+}));
+await frames(p, 4); await sleep(200); await p.screenshot({ path: "/tmp/shots4/b36-tool-egg-base.png" });
+out("B36ally", await p.evaluate(() => {
+  const g = window.__qa.game;
+  const base = g.structs.find((s) => s.s.kind === "base");
+  g.save.social.faction = "eggman"; g.save.social.eggmanRank = 1; g.giveItem("tool", 1);
+  base.s.hp = 40; g.input.keys.clear(); g.p.set(base.s.x + 5, base.s.y + 1, base.s.z + 5); g.vel.set(0, 0, 0);
+  const b = { hp: base.s.hp, tool: g.itemCount("tool") }; g.useItem("tool");
+  const repair = { hpBefore: b.hp, hpAfter: base.s.hp, toolAfter: g.itemCount("tool") };
+  const hp0 = base.s.hp;
+  for (let i = 0; i < 20; i++) { g.p.set(base.s.x + 2, base.s.y + 1, base.s.z + 2); g.vel.set(30, 0, 0); g.ball = true; g.playerStrikes(0.05); }
+  g.ball = false;
+  return { faction: g.save.social.faction, repair, sonicAttackOnEggBaseWhileAllied: { hpBefore: hp0, hpAfter: base.s.hp, stillStanding: g.structs.includes(base) } };
+}));
+await p.close(); await browser.close();

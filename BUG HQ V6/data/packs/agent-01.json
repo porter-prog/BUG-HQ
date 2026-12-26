@@ -1,0 +1,1079 @@
+{
+ "format": "sonic-qa-pack/1",
+ "agent": {
+  "index": 1,
+  "name": "GLM-5.4",
+  "score": 5
+ },
+ "commit": "4272773",
+ "bugs": [
+  {
+   "id": "B-01",
+   "severity": "crit",
+   "category": "save",
+   "verify": [
+    "test",
+    "code"
+   ],
+   "title": "Импорт сейва принимает почти любой JSON и затирает рабочий сейв",
+   "summary": "«Import Save» проверяет лишь наличие двух ключей и сразу перезаписывает сохранение. Мусорный JSON проходит проверку, а после перезагрузки loadSave не может его прочитать и молча сбрасывает весь прогресс.",
+   "files": [
+    "src/game/save.ts:80-87",
+    "src/game/save.ts:101-154",
+    "src/App.tsx:121-124"
+   ],
+   "steps": [
+    "Набрать прогресс: собрать кольца, изумруды, принять квест.",
+    "Esc → Menu → «📂 Import Save».",
+    "Вставить в поле {\"emeralds\":1,\"social\":1} и нажать «✅ Load this save».",
+    "Страница перезагрузится."
+   ],
+   "expected": "«Not a valid Sonic save», прежний сейв не тронут.",
+   "actual": "Импорт принят. После перезагрузки — новый сейв: 0 колец, квесты и изумруды сброшены. Тест S4: accepted=true, rings=0, quests=0.",
+   "cause": "importSaveText делает JSON.parse, проверяет «emeralds» in j и «social» in j и сразу пишет текст в localStorage. Проверка типов есть только в loadSave, который при любой ошибке возвращает сейв по умолчанию. Бэкапа нет.",
+   "before": "const j = JSON.parse(text);\nif (!j || typeof j !== \"object\" || !(\"emeralds\" in j) || !(\"social\" in j)) return false;\nlocalStorage.setItem(KEY, text);   // рабочий сейв уже затёрт\nreturn true;",
+   "fix": "Валидировать и нормализовать сейв в памяти тем же кодом, что читает loadSave; перед перезаписью сохранять предыдущий сейв в отдельный ключ; возвращать пользователю понятную ошибку вместо alert().",
+   "after": "export function importSaveText(text: string): { ok: boolean; error?: string } {\n  try {\n    const j = JSON.parse(text);\n    if (!isSaveShape(j)) return { ok: false, error: \"Нет полей emeralds/social/stats\" };\n    const normalized = normalizeSave(j);        // та же типизация полей, что в loadSave\n    const prev = localStorage.getItem(KEY);\n    if (prev) localStorage.setItem(KEY + \":backup\", prev);\n    localStorage.setItem(KEY, JSON.stringify(normalized));\n    return { ok: true };\n  } catch (e) { return { ok: false, error: String(e) }; }\n}",
+   "tests": [
+    "S4",
+    "S5"
+   ]
+  },
+  {
+   "id": "B-02",
+   "severity": "high",
+   "category": "save",
+   "verify": [
+    "test",
+    "code"
+   ],
+   "title": "Одно битое поле в сейве сбрасывает весь прогресс",
+   "summary": "loadSave нормализует сейв одним большим блоком в try/catch. Исключение в любом .map/.filter отбрасывает все поля разом: игрок теряет кольца, статистику, триалы и квесты, не узнав об этом.",
+   "files": [
+    "src/game/save.ts:101-154",
+    "src/game/game.ts:2386-2389"
+   ],
+   "steps": [
+    "DevTools → Application → Local Storage → ключ lowpoly-sonic-emerald-plains-v1.",
+    "В JSON заменить social.structures на 5 (или внести любую синтаксическую ошибку).",
+    "Обновить страницу."
+   ],
+   "expected": "Игра загружается; битое поле заменено значением по умолчанию, остальной прогресс сохранён.",
+   "actual": "Весь прогресс сброшен до нового сейва, а через 8 секунд автосейв перезаписал файл. Тест S3a: 3 из 15 мутаций → 0 из 4 маркеров прогресса.",
+   "cause": "Один try { ... return {...} } catch { return d; } на всю функцию. Нет ни бэкапа, ни уведомления, ни версии схемы — миграции разбросаны по конструктору Game.",
+   "before": "  } catch { return d; }   // d = полностью новый сейв",
+   "fix": "Нормализовать каждое поле типобезопасным хелпером, убрать общий catch → default, сохранять «сырой» сейв в бэкап-ключ и показывать уведомление «Сейв восстановлен частично».",
+   "after": "const arr = (x: unknown): any[] => (Array.isArray(x) ? x : []);\nconst num = (x: unknown, d = 0) => (typeof x === \"number\" && Number.isFinite(x) ? x : d);\n// ...\nstructures: arr(s.social?.structures).filter((st) => st && typeof st === \"object\"),\nunits: arr(s.social?.units).filter((u) => u && UNITS[u.kind as UnitKind]),\n// вместо catch { return d }:\nif (repaired) localStorage.setItem(KEY + \":raw\", raw);   // + toast в игре",
+   "tests": [
+    "S3a",
+    "S3b",
+    "S3c"
+   ]
+  },
+  {
+   "id": "B-03",
+   "severity": "high",
+   "category": "save",
+   "verify": [
+    "test",
+    "code"
+   ],
+   "title": "Битые поля проходят loadSave и роняют конструктор Game — вечный экран «may not support WebGL»",
+   "summary": "loadSave подставляет значения по умолчанию только для null/undefined. Число вместо массива в raidFlags, buildJobs, carriedEmeralds или eggmanEmeralds доходит до конструктора, тот падает, а пользователь видит неверное сообщение о WebGL без возможности выйти.",
+   "files": [
+    "src/game/save.ts:123-139",
+    "src/game/game.ts:1993",
+    "src/game/game.ts:1996",
+    "src/game/game.ts:2210",
+    "src/game/game.ts:2212",
+    "src/App.tsx:54-57"
+   ],
+   "steps": [
+    "В сейве в localStorage заменить social.raidFlags на 5 (то же с buildJobs, carriedEmeralds, eggmanEmeralds).",
+    "Обновить страницу."
+   ],
+   "expected": "Сообщение о повреждённом сейве и кнопка сброса.",
+   "actual": "loadSave пропускает значение (тест S3d), конструктор падает на raidFlags.includes(...). Экран «Something went wrong… Your browser may not support WebGL»: причина указана неверно, выхода нет — сейв не сбрасывается, каждая загрузка заканчивается так же.",
+   "cause": "Оператор ?? не защищает от значений неверного типа, а конструктор сразу вызывает методы массивов.",
+   "before": "raidFlags: s.social?.raidFlags ?? [],   // 5 проходит дальше → [...].includes is not a function",
+   "fix": "Типизация массивов в loadSave (см. B-02) и экран ошибки с настоящим текстом ошибки и кнопкой «Сбросить сейв».",
+   "after": "// App.tsx, блок ошибки:\n<pre className=\"max-w-xl text-xs opacity-80\">{error}</pre>\n<button onClick={() => { localStorage.removeItem(KEY); location.reload(); }}>Reset save &amp; reload</button>",
+   "tests": [
+    "S3d"
+   ]
+  },
+  {
+   "id": "B-04",
+   "severity": "high",
+   "category": "save",
+   "verify": [
+    "code"
+   ],
+   "title": "Дубликат изумруда после перезагрузки: полевая клетка не учитывается при спавне",
+   "summary": "Когда юнит Эггмана запирает свободный изумруд в клетку, в памяти помечается только emerald.alive = false. При загрузке список владельцев не включает cagedEmeralds — камень появляется и в клетке, и на исходном месте.",
+   "files": [
+    "src/game/game.ts:1194-1197",
+    "src/game/game.ts:2209-2213"
+   ],
+   "steps": [
+    "Дождаться уведомления «CAGED emerald #N in the field — Eggman will fly out to collect it».",
+    "Обновить страницу.",
+    "Прийти на исходную позицию изумруда."
+   ],
+   "expected": "Изумруд один — в клетке; на прежнем месте его нет.",
+   "actual": "Изумруд есть и на исходной точке (сущность снова alive), и в клетке. Можно забрать мировой, разбить клетку — получить второй экземпляр. Тот же класс бага, что уже закрытый Г14.",
+   "cause": "ownedEm учитывает collected/carried/banked/npc/eggman/inTransit, но не socEm.cagedEmeralds.",
+   "before": "const ownedEm = this.save.emeralds[em.id] || socEm.carriedEmeralds.includes(em.id) ||\n  (socEm.bankEmeralds ?? []).includes(em.id) || socEm.npcEmeralds[String(em.id)] !== undefined ||\n  socEm.eggmanEmeralds.includes(em.id) || socEm.inTransitEmerald === em.id;",
+   "fix": "Одна функция-владелец emeraldHeld(id), которую используют спавн, дедуп-проход, HUD и evalReq. Это закрывает весь класс «дублей» сразу.",
+   "after": "emeraldHeld(id: number): boolean {\n  const s = this.save.social;\n  return this.save.emeralds[id] || s.carriedEmeralds.includes(id) || (s.bankEmeralds ?? []).includes(id)\n    || s.cagedEmeralds.some((c) => c.em === id) || s.eggmanEmeralds.includes(id)\n    || s.npcEmeralds[String(id)] !== undefined || s.inTransitEmerald === id;\n}\n// buildEntities: e.alive = !this.emeraldHeld(em.id);"
+  },
+  {
+   "id": "B-05",
+   "severity": "high",
+   "category": "save",
+   "verify": [
+    "code",
+    "manual"
+   ],
+   "title": "Выпавшие изумруды ставятся в точку гибели — в том числе за границей мира; позиция не сохраняется",
+   "summary": "При смерти и выходе за границы мира carry-изумруды раскладываются вокруг точки, где стоял Соник. Если это океан или зона «Out of bounds!», вернуться за ними нельзя. После перезагрузки камень «уезжает» на исходную точку, а печать остаётся на старой.",
+   "files": [
+    "src/game/game.ts:3414-3422",
+    "src/game/game.ts:3446-3448",
+    "src/game/game.ts:6666-6673"
+   ],
+   "steps": [
+    "Носить 1–2 изумруда в кармане (не в банке).",
+    "Выбежать за границу мира (дальше 1250 единиц от центра): сработает «Out of bounds!» и respawn(). Возможен и вариант с гибелью при 0 колец.",
+    "После респауна вернуться к месту падения."
+   ],
+   "expected": "Изумруды лежат в достижимом месте или возвращаются на свою точку спавна.",
+   "actual": "По коду они ставятся точно в точку гибели (this.p ± 3), в том числе за границей, где повторный заход снова вызывает респаун. Позиция дропа не сохраняется: после перезагрузки камень на исходной точке, золотое кольцо-печать — где были раньше. Требует подтверждения в браузере.",
+   "cause": "respawn() и hitNpc() пишут в ent.pos текущую позицию игрока без проверки высоты рельефа и границ мира; ent.pos нигде не сериализуется.",
+   "before": "ent.pos.set(this.p.x + Math.cos(a) * 3, this.p.y + 1.5, this.p.z + Math.sin(a) * 3);",
+   "fix": "Клэмпить точку дропа к ближайшей суше внутри мира (или возвращать на L.emeralds[id].p), сохранять позицию дропа в сейве и вместе с ней переставлять e.cage.",
+   "after": "private landNear(x: number, z: number) {           // ближайшая суша внутри мира\n  for (let r = 0; r < 400; r += 8) for (let a = 0; a < Math.PI * 2; a += Math.PI / 8) {\n    const nx = clamp(x + Math.cos(a) * r, -1150, 1150), nz = clamp(z + Math.sin(a) * r, -1150, 1150);\n    if (heightAt(nx, nz) > 1) return { x: nx, z: nz };\n  }\n  return { x: L.start[0], z: L.start[2] };\n}"
+  },
+  {
+   "id": "B-06",
+   "severity": "low",
+   "category": "save",
+   "verify": [
+    "test",
+    "code"
+   ],
+   "title": "writeSave молча глотает ошибку квоты localStorage",
+   "summary": "Если localStorage переполнен, сохранение не происходит, но игра продолжает показывать, что всё в порядке.",
+   "files": [
+    "src/game/save.ts:156-158",
+    "src/game/game.ts:2386-2389"
+   ],
+   "steps": [
+    "В консоли: Storage.prototype.setItem = () => { throw new DOMException('QuotaExceededError') }.",
+    "Нажать Esc — игра вызовет persist()."
+   ],
+   "expected": "Предупреждение «Не удалось сохранить прогресс».",
+   "actual": "Ничего не происходит. Тест S11: setItem бросил исключение, writeSave ничего не сообщил.",
+   "cause": "try { localStorage.setItem(...) } catch { /* ignore */ } — ошибка проглатывается без сигнала наверх.",
+   "before": "try { localStorage.setItem(KEY, JSON.stringify(s)); } catch { /* ignore */ }",
+   "fix": "Вернуть boolean, при неудаче повторить без ghosts и показать уведомление один раз.",
+   "after": "export function writeSave(s: SaveData): boolean {\n  try { localStorage.setItem(KEY, JSON.stringify(s)); return true; }\n  catch {\n    try { localStorage.setItem(KEY, JSON.stringify({ ...s, ghosts: {} })); return false; }\n    catch { return false; }\n  }\n}",
+   "tests": [
+    "S11"
+   ]
+  },
+  {
+   "id": "B-07",
+   "severity": "low",
+   "category": "save",
+   "verify": [
+    "test",
+    "code"
+   ],
+   "title": "Инвентарь: два разных набора по умолчанию, авто-выдача стартового набора, ключи с нулём",
+   "summary": "defaultInv() и defaultSocial().inv возвращают разное; пустой инвентарь при загрузке наполняется стартовым набором; израсходованные предметы остаются в объекте с количеством 0.",
+   "files": [
+    "src/game/inventory.ts:86-96",
+    "src/game/social.ts:199",
+    "src/game/save.ts:122"
+   ],
+   "steps": [
+    "В сейве заменить social.inv на {} (или израсходовать все предметы).",
+    "Обновить страницу."
+   ],
+   "expected": "Инвентарь пуст; стартовый набор выдаётся один раз и только новым сейвам.",
+   "actual": "Инвентарь снова {parts:3, chilidog:1, flower:1} (тест S6). После изъятия последнего предмета ключ остаётся с нулём (тест S8): список никогда не уменьшается, а миссия «Master Thief» это использует.",
+   "cause": "В loadSave пустой объект неотличим от «всё потрачено»; invTake не удаляет ключ при нуле.",
+   "before": "inv: s.social?.inv && Object.keys(s.social.inv).length ? s.social.inv : { parts: 3, chilidog: 1, flower: 1 },",
+   "fix": "Один defaultInv(); стартовый набор — только через флаг миграции; в invTake удалять ключ при нулевом количестве.",
+   "after": "export function invTake(inv: Inv, id: ItemId, n = 1): boolean {\n  if ((inv[id] ?? 0) < n) return false;\n  inv[id] = (inv[id] ?? 0) - n;\n  if (inv[id] <= 0) delete inv[id];\n  return true;\n}",
+   "tests": [
+    "I1",
+    "S6",
+    "S8"
+   ]
+  },
+  {
+   "id": "B-08",
+   "severity": "med",
+   "category": "save",
+   "verify": [
+    "test",
+    "code"
+   ],
+   "title": "Миссия «Master Thief» засчитывается по любым предметам, даже с нулевым количеством",
+   "summary": "Условие — Object.keys(inv).length >= 5. Подходят любые id: запчасти, чили-доги и уже израсходованные предметы. Сами key-предметы не требуются.",
+   "files": [
+    "src/game/save.ts:59",
+    "src/game/inventory.ts:8"
+   ],
+   "steps": [
+    "Получить когда-либо любые 5 разных предметов (например parts, chilidog, flower, gem, tool).",
+    "Израсходовать их все.",
+    "Открыть Esc → Missions."
+   ],
+   "expected": "Миссия требует 5 key-предметов одновременно.",
+   "actual": "«Master Thief» выполнена. Тест S7: check=true при шести id с количеством 0 и без единого key-предмета.",
+   "cause": "Проверка считает ключи объекта, а не предметы: не смотрит на количество и на ITEMS[id].kind.",
+   "before": "{ name: \"Master Thief\", desc: \"Hold 5 key items at once\", check: (s) => Object.keys(s.social.inv).length >= 5 },",
+   "fix": "Считать только предметы с количеством больше нуля и kind === \"key\".",
+   "after": "{ name: \"Master Thief\", desc: \"Hold 5 key items at once\",\n  check: (s) => Object.entries(s.social.inv).filter(([k, n]) => n > 0 && ITEMS[k as ItemId]?.kind === \"key\").length >= 5 },",
+   "tests": [
+    "S7"
+   ]
+  },
+  {
+   "id": "B-09",
+   "severity": "low",
+   "category": "save",
+   "verify": [
+    "test",
+    "code"
+   ],
+   "title": "Миссии читают журнал worldEvents, который хранит только 25 последних записей",
+   "summary": "«Carrier Down», «Machine Breaker», «Island Defender», «Festival Host» проверяют текст журнала. Записи старше 25 событий исчезают, и миссия, добавленная в обновлении, уже не сможет засчитаться.",
+   "files": [
+    "src/game/social.ts:266-270",
+    "src/game/save.ts:61-69"
+   ],
+   "steps": [
+    "Тест So4: добавить событие «Sonic destroyed an Egg Carrier!», затем 25 других событий.",
+    "Проверить миссию «Carrier Down»."
+   ],
+   "expected": "Миссия остаётся выполненной.",
+   "actual": "Сразу после события — true, после 25 новых записей — false. Сейчас спасает только то, что миссии проверяются каждый кадр; после обновления игры старые события уже не восстановить.",
+   "cause": "addWorldEvent отбрасывает хвост журнала (pop при длине > 25), а миссии полагаются на текст.",
+   "before": "if (soc.worldEvents.length > 25) soc.worldEvents.pop();",
+   "fix": "Засчитывать миссии в момент события (вызывать checkMissions() после addWorldEvent) или хранить для них отдельные boolean-флаги.",
+   "after": "export function addWorldEvent(soc: SocialSave, headline: string) {\n  if (soc.worldEvents[0] === headline) return;\n  soc.worldEvents.unshift(headline);\n  if (soc.worldEvents.length > 25) soc.worldEvents.pop();\n}\n// в игре — сразу после addWorldEvent(...): this.checkMissions();",
+   "tests": [
+    "So4"
+   ]
+  },
+  {
+   "id": "B-10",
+   "severity": "high",
+   "category": "stability",
+   "verify": [
+    "code"
+   ],
+   "title": "Игровой цикл глотает исключения: после первой ошибки кадр навсегда обрывается, а игрок ничего не видит",
+   "summary": "update() обёрнут в try/catch с console.error. Если любая подсистема бросает исключение, всё, что идёт после неё в кадре, не выполняется: не вызывается inp.endFrame(), не работают автосейв и миникарта, а нажатия клавиш «залипают». Игрок не получает никакого сообщения.",
+   "files": [
+    "src/game/game.ts:2361-2367",
+    "src/game/game.ts:2498-2503"
+   ],
+   "steps": [
+    "В сейве заменить social.worldEvents на строку \"abc\" и обновить страницу.",
+    "Начать игру: MISSIONS-проверки в updateHud теперь бросают TypeError каждый кадр."
+   ],
+   "expected": "Сообщение об ошибке с предложением перезагрузиться или сбросить сейв.",
+   "actual": "С точки зрения игрока — «сломалось само»: миникарта не обновляется, автосейв не работает (persist в конце update пропускается), нажатия клавиш накапливаются в pressed: «M» переключает карту каждый кадр, «Esc» дёргает паузу каждые 350 мс. В консоли — 60 ошибок в секунду.",
+   "cause": "try { this.update(dt); } catch (err) { console.error(err); } без восстановления состояния; inp.endFrame() стоит в конце update и не выполняется при исключении.",
+   "before": "try { this.update(dt); } catch (err) { console.error(err); }\nthis.render();",
+   "fix": "Гарантировать endFrame() через finally, показывать поверх игры экран ошибки с кнопками «Перезагрузить» и «Сбросить сейв», логировать ошибку один раз, а не каждый кадр.",
+   "after": "try { this.update(dt); }\ncatch (err) {\n  if (this.lastError !== String(err)) { this.lastError = String(err); console.error(err); }\n  this.fatalError = err instanceof Error ? err.message : String(err);   // HUD показывает оверлей\n} finally { this.input.endFrame(); }\nthis.render();",
+   "tests": [
+    "So7"
+   ]
+  },
+  {
+   "id": "B-11",
+   "severity": "high",
+   "category": "stability",
+   "verify": [
+    "test",
+    "code"
+   ],
+   "title": "Нет ErrorBoundary: исключение в меню паузы даёт белый экран, а триггерит его битый сейв",
+   "summary": "Меню паузы читает сохранение напрямую: NPC_META[companion].name, questsDone.some(...). Значения неверного типа из сейва роняют весь React-дерево без возможности восстановления.",
+   "files": [
+    "src/App.tsx:192",
+    "src/App.tsx:221",
+    "src/App.tsx:243",
+    "src/game/social.ts:287"
+   ],
+   "steps": [
+    "В сейве заменить social.companion на \"nobody\" (или questsDone на \"abc\").",
+    "Обновить страницу, начать игру, Esc → вкладка «characters»."
+   ],
+   "expected": "Меню открывается, неизвестный спутник показан как «None».",
+   "actual": "Белый экран: TypeError: Cannot read properties of undefined (reading 'name'). Тесты So2, So3, So6, So7. Поскольку сейв сохранён, перезагрузка не помогает.",
+   "cause": "Обращения по ключам без проверки (NPC_META[x].name, s.social.questsDone.some), а в дереве React нет границы ошибок.",
+   "before": "{s.social.companion ? NPC_META[s.social.companion].name : \"None\"}",
+   "fix": "ErrorBoundary вокруг приложения с кнопками «Перезагрузить» / «Сбросить сейв»; безопасные обращения NPC_META[x]?.name; валидация id в loadSave (см. B-02).",
+   "after": "// main.tsx\ncreateRoot(root).render(<ErrorBoundary><App /></ErrorBoundary>);\n// App.tsx\n{s.social.companion && s.social.companion in NPC_META ? NPC_META[s.social.companion].name : \"None\"}\n{Array.isArray(s.social.questsDone) && s.social.questsDone.some((q) => q.includes(id)) ? \"Quest ✔\" : \"Quest ▢\"}",
+   "tests": [
+    "So2",
+    "So3",
+    "So6",
+    "So7"
+   ]
+  },
+  {
+   "id": "B-12",
+   "severity": "med",
+   "category": "ui",
+   "verify": [
+    "test",
+    "code"
+   ],
+   "title": "Титульный экран и Progress всегда показывают 0/7 изумрудов, Zone completion не выше 88%",
+   "summary": "После миграции v17 массив save.emeralds навсегда остаётся false (единственная запись в коде — «= false»). Три места в интерфейсе всё ещё читают этот массив вместо carried/banked.",
+   "files": [
+    "src/App.tsx:146",
+    "src/App.tsx:263-265",
+    "src/App.tsx:299",
+    "src/game/game.ts:2000",
+    "src/game/game.ts:7730"
+   ],
+   "steps": [
+    "Собрать все 7 изумрудов (в кармане или в банке).",
+    "Выйти на титульный экран или открыть Esc → progress."
+   ],
+   "expected": "«Emeralds 7/7», в списке — «✔ Collected», Zone completion учитывает изумруды.",
+   "actual": "«Emeralds 0/7», все камни показаны как не собранные, максимум Zone completion — 88%. HUD при этом считает правильно (game.ts:7730). Тест S10.",
+   "cause": "Три места в App.tsx используют s.emeralds напрямую, хотя владельцем изумруда теперь считается carriedEmeralds / bankEmeralds.",
+   "before": "<span>Emeralds {s.emeralds.filter(Boolean).length}/7</span>",
+   "fix": "Одна функция owned(i) = emeralds[i] || carried.includes(i) || banked.includes(i); использовать её на титуле, в Progress и в Zone completion.",
+   "after": "const owned = (i: number) => !!s.emeralds[i] || s.social.carriedEmeralds.includes(i) || (s.social.bankEmeralds ?? []).includes(i);\nconst ownedCount = L.emeralds.filter((e) => owned(e.id)).length;\n<span>Emeralds {ownedCount}/7</span>\n// Progress: фон и «✔ Collected» — тоже по owned(e.id); Zone completion: total = ownedCount + ...",
+   "tests": [
+    "S10"
+   ]
+  },
+  {
+   "id": "B-13",
+   "severity": "low",
+   "category": "ui",
+   "verify": [
+    "code"
+   ],
+   "title": "Титул: «Medals N/4» считает завершённые триалы, а не медали",
+   "summary": "Object.keys(s.trials).length — это число пройденных триалов. В поле с подписью «Medals» попадает любое завершение, даже без медали.",
+   "files": [
+    "src/App.tsx:149",
+    "src/App.tsx:275"
+   ],
+   "steps": [
+    "Пройти один триал с временем хуже бронзы (запись в trials всё равно сохраняется).",
+    "Выйти на титульный экран."
+   ],
+   "expected": "«Medals 0/4» либо подпись «Trials 1/4».",
+   "actual": "«Medals 1/4».",
+   "cause": "Счётчик использует количество ключей trials вместо проверки времени относительно medals[2].",
+   "before": "<span>Medals {Object.keys(s.trials).length}/4</span>",
+   "fix": "Считать записи, время в которых укладывается в бронзу, и назвать поле «Trials» — или считать только золото.",
+   "after": "const cleared = L.trials.filter((t) => s.trials[t.id] !== undefined && s.trials[t.id] <= t.medals[2]).length;\n<span>Trials {cleared}/{L.trials.length}</span>   // только золото: <= t.medals[0]"
+  },
+  {
+   "id": "B-14",
+   "severity": "low",
+   "category": "ui",
+   "verify": [
+    "code"
+   ],
+   "title": "Игровые клавиши перехватываются в окне импорта сейва: стрелки и пробел не работают, Esc возобновляет игру под открытым окном",
+   "summary": "Обработчик keydown на window вызывает preventDefault для Space, стрелок и Tab всегда. В textarea импорта нельзя редактировать текст стрелками; Esc снимает игру с паузы, пока окно остаётся на экране.",
+   "files": [
+    "src/game/input.ts:33",
+    "src/App.tsx:68-74"
+   ],
+   "steps": [
+    "Esc → «📂 Import Save», вставить текст.",
+    "Попробовать переместить курсор стрелками, ввести пробел или Tab.",
+    "Нажать Esc."
+   ],
+   "expected": "Текст редактируется как в обычном textarea; Esc закрывает только окно.",
+   "actual": "Стрелки, пробел и Tab блокируются. Esc вызывает resume(): игра снимается с паузы, окно импорта остаётся поверх неё.",
+   "cause": "preventDefault вызывается до проверки цели события; onPauseRequest не знает об открытых модальных окнах.",
+   "before": "if ([\"Space\", \"ArrowUp\", \"ArrowDown\", \"ArrowLeft\", \"ArrowRight\", \"Tab\"].includes(ke.code)) ke.preventDefault();",
+   "fix": "Игнорировать игровые клавиши, если событие пришло из input/textarea или открыт модальный диалог; Esc в модальном окне закрывает только его.",
+   "after": "const inField = (e: Event) => {\n  const t = e.target as HTMLElement | null;\n  return !!t && (t.tagName === \"INPUT\" || t.tagName === \"TEXTAREA\");\n};\non(window, \"keydown\", (e) => {\n  if (inField(e)) return;                       // не мешаем вводу текста\n  const ke = e as KeyboardEvent;\n  // ... прежний код ...\n});\n// App.tsx, onPauseRequest: if (saveModal) { setSaveModal(null); return; }"
+  },
+  {
+   "id": "B-15",
+   "severity": "low",
+   "category": "ui",
+   "verify": [
+    "code"
+   ],
+   "title": "На геймпаде нет кнопок для Chaos Control (G) и инвентаря (I)",
+   "summary": "Управление геймпадом заявлено в списке управления, но действия special и inventory не привязаны ни к одной кнопке, крестовина не используется.",
+   "files": [
+    "src/App.tsx:16-33",
+    "src/game/input.ts:85"
+   ],
+   "steps": [
+    "Подключить геймпад.",
+    "Нажимать кнопки — Chaos Control и инвентарь не открываются."
+   ],
+   "expected": "Все действия с клавиатуры доступны и на геймпаде.",
+   "actual": "Два действия недоступны; подсказки в HUD по-прежнему показывают только клавиши.",
+   "cause": "В map перечислены 10 действий из 12.",
+   "before": "const map: [Action, boolean][] = [[\"jump\", b(0)], [\"spin\", b(1)], [\"cyloop\", b(3)], [\"boost\", b(2) || b(7)], [\"trick\", b(4)], [\"interact\", b(5)], [\"super\", b(10)], [\"map\", b(8)], [\"pause\", b(9)], [\"camReset\", b(11)]];",
+   "fix": "Добавить LT (6) для special и крестовину вверх (12) для inventory; остальные кнопки крестовины — для навигации по инвентарю.",
+   "after": "[[\"jump\", b(0)], [\"spin\", b(1)], [\"cyloop\", b(3)], [\"boost\", b(2) || b(7)], [\"trick\", b(4)], [\"interact\", b(5)], [\"special\", b(6)], [\"inventory\", b(12)], [\"super\", b(10)], [\"map\", b(8)], [\"pause\", b(9)], [\"camReset\", b(11)]]"
+  },
+  {
+   "id": "B-16",
+   "severity": "low",
+   "category": "ui",
+   "verify": [
+    "code"
+   ],
+   "title": "window.__qa — отладочный хук с полным доступом к игре — остаётся в production-сборке",
+   "summary": "Хук даёт телепорт, бесплатные постройки и экспорт сейва любому пользователю через консоль браузера.",
+   "files": [
+    "src/game/game.ts:1946-1959"
+   ],
+   "steps": [
+    "Открыть консоль на собранной игре.",
+    "Выполнить window.__qa.tp(0, 0) — мгновенная телепортация."
+   ],
+   "expected": "В production хука нет.",
+   "actual": "window.__qa.game — весь объект Game; build() строит любую постройку бесплатно, exportSaveNow() отдаёт сейв.",
+   "cause": "Хук создаётся безусловно в конструкторе.",
+   "before": "(window as unknown as { __qa?: unknown }).__qa = { game: this, tp: ..., build: ... };",
+   "fix": "Создавать хук только в dev-сборке.",
+   "after": "if (import.meta.env.DEV) (window as unknown as { __qa?: unknown }).__qa = { ... };"
+  },
+  {
+   "id": "B-17",
+   "severity": "low",
+   "category": "ui",
+   "verify": [
+    "code"
+   ],
+   "title": "alert() и confirm() блокируют вкладку и выбиваются из стиля",
+   "summary": "Импорт сейва и сброс прогресса используют блокирующие системные диалоги браузера.",
+   "files": [
+    "src/App.tsx:123",
+    "src/App.tsx:327"
+   ],
+   "steps": [
+    "Вставить в Import Save неверный текст → alert().",
+    "Settings → «Reset Save Data» → confirm()."
+   ],
+   "expected": "Встроенные в игру уведомления и подтверждения.",
+   "actual": "Системные окна браузера; игра замирает до ответа.",
+   "cause": "Прямые вызовы alert/confirm вместо компонентов.",
+   "before": "if (importSaveText(saveModal.text.trim())) window.location.reload();\nelse alert(\"Not a valid Sonic save (JSON with emeralds/social).\");",
+   "fix": "Показывать ошибку текстом под полем, а подтверждение сброса — вторым нажатием кнопки.",
+   "after": "const [importError, setImportError] = useState<string | null>(null);\nonClick={() => {\n  if (importSaveText(saveModal.text.trim())) window.location.reload();\n  else setImportError(\"Not a valid Sonic save\");       // текст под полем, без alert()\n}}\n// Reset: первое нажатие — «Точно стереть?», второе — game.resetSave()"
+  },
+  {
+   "id": "B-18",
+   "severity": "low",
+   "category": "ui",
+   "verify": [
+    "code",
+    "manual"
+   ],
+   "title": "Большая карта (M) не ставит игру на паузу",
+   "summary": "Карта закрывает весь экран, но мир продолжает жить: бадники стреляют, юниты Эггмана действуют. Вопрос дизайна, но сейчас это приводит к урону «вслепую».",
+   "files": [
+    "src/game/game.ts:2427"
+   ],
+   "steps": [
+    "Встать рядом с бадником.",
+    "Нажать M и подождать несколько секунд."
+   ],
+   "expected": "Пока открыта карта, симуляция остановлена.",
+   "actual": "Соник получает урон под картой.",
+   "cause": "showBigMap переключает только флаг отрисовки; состояние paused не меняется.",
+   "before": "if (inp.pressed.has(\"map\")) this.showBigMap = !this.showBigMap;",
+   "fix": "Считать открытую карту режимом паузы для симуляции (анимации декораций можно оставить).",
+   "after": "// update(), сразу после обработки клавиши M:\nif (this.showBigMap) { this.animateWorld(dt); this.updateCamera(dt, true); inp.endFrame(); return; }"
+  },
+  {
+   "id": "B-19",
+   "severity": "med",
+   "category": "gameplay",
+   "verify": [
+    "test",
+    "code"
+   ],
+   "title": "Квест Сильвера: шаг «Visit the Sky Spire anomaly» засчитывается только в Windy Mesas",
+   "summary": "Текст отправляет игрока на Sky Spire, а проверка сравнивает регион со строкой «Windy Mesas». Региона Sky Spire в regionName() нет — на месте шаг не выполнится никогда.",
+   "files": [
+    "src/game/quests.ts:108",
+    "src/game/terrain.ts:118-131"
+   ],
+   "steps": [
+    "Взять квест Сильвера «Anchor the Timeline».",
+    "Выполнить первый шаг (2 Cyloop).",
+    "Прийти на Sky Spire — домой к Сильверу."
+   ],
+   "expected": "Шаг засчитывается там, куда отправляет текст.",
+   "actual": "Шаг не засчитывается; выполняется только в Windy Mesas — на другом конце карты. Тест Q2.",
+   "cause": "Текст шага остался от старой версии, проверка привязана к Windy Mesas.",
+   "before": "{ desc: \"Visit the Sky Spire anomaly\", check: { kind: \"region\", region: \"Windy Mesas\" }, say: \"Anomaly anchored to the mesas!\" },",
+   "fix": "Поправить текст шага так, чтобы он совпадал с проверкой.",
+   "after": "{ desc: \"Visit the Windy Mesas anomaly\", check: { kind: \"region\", region: \"Windy Mesas\" }, say: \"Anomaly anchored to the mesas!\" },",
+   "tests": [
+    "Q2"
+   ]
+  },
+  {
+   "id": "B-20",
+   "severity": "low",
+   "category": "gameplay",
+   "verify": [
+    "test"
+   ],
+   "title": "Дублирующиеся опции «Ask her/him to join your run» у Blaze и Silver",
+   "summary": "В списке опций Blaze и Silver одна и та же опция встречается дважды: игрок не понимает, есть ли разница.",
+   "files": [
+    "src/game/actsC.ts:17",
+    "src/game/actsE.ts:43",
+    "src/game/actsC.ts:41",
+    "src/game/actsE.ts:59"
+   ],
+   "steps": [
+    "Открыть диалог с Blaze или Silver.",
+    "Пролистать все страницы опций."
+   ],
+   "expected": "Каждая опция встречается один раз.",
+   "actual": "«Ask her to join your run» ×2 (Blaze), «Ask him to join your run» ×2 (Silver). Тест Ac4.",
+   "cause": "Персонаж входит в два пула действий (PACK_C и PACK_E), и опция попала в оба.",
+   "before": "[\"Ask her to join your run\", ...]   // присутствует и в PACK_C, и в PACK_F",
+   "fix": "Оставить один экземпляр либо дать второй опции другую подпись и эффект.",
+   "after": "[\"Ask her to join your run\", ...]        // PACK_C\n[\"Ask Blaze to spar at sunrise\", ...]    // PACK_E — своя подпись и эффект",
+   "tests": [
+    "Ac4"
+   ]
+  },
+  {
+   "id": "B-21",
+   "severity": "low",
+   "category": "gameplay",
+   "verify": [
+    "test",
+    "code"
+   ],
+   "title": "fmtTime: сотые «прыгают» из-за плавающей точки, отрицательное время даёт мусор",
+   "summary": "Math.floor((t * 100) % 100) для части значений даёт сотые на единицу меньше; для отрицательных и NaN — строку вида «-1′-3″00».",
+   "files": [
+    "src/game/utils.ts:56-61"
+   ],
+   "steps": [
+    "Следить за таймером HUD на отметках 0.29 с, 0.57 с, 1.13 с (тесты U1, U2)."
+   ],
+   "expected": "0′00″29, 0′00″57, 0′01″13.",
+   "actual": "0′00″28, 0′00″56, 0′01″12; fmtTime(-3) → «-1′-3″00», fmtTime(NaN) → «NaN′NaN″NaN».",
+   "cause": "0.29 × 100 = 28.999999999999996 в арифметике с плавающей точкой, а Math.floor округляет вниз.",
+   "before": "const cs = Math.floor((t * 100) % 100);",
+   "fix": "Сначала округлить до целых сотых, потом делить; неположительные и нечисловые значения приводить к нулю.",
+   "after": "export function fmtTime(t: number) {\n  if (!Number.isFinite(t) || t < 0) t = 0;\n  const total = Math.round(t * 100);                 // сначала округляем — потом делим\n  const m = Math.floor(total / 6000), s = Math.floor(total / 100) % 60, cs = total % 100;\n  return `${m}'${s.toString().padStart(2, \"0\")}\"${cs.toString().padStart(2, \"0\")}`;\n}",
+   "tests": [
+    "U1",
+    "U2"
+   ]
+  },
+  {
+   "id": "B-22",
+   "severity": "med",
+   "category": "audio",
+   "verify": [
+    "test",
+    "code"
+   ],
+   "title": "Музыка: залп нот после паузы или свёрнутой вкладки",
+   "summary": "Планировщик музыки не ограничивает «догоняние». Пока игра на паузе (или вкладка свёрнута), updateMusic() не вызывается, а после возобновления все пропущенные ноты планируются на один и тот же момент.",
+   "files": [
+    "src/game/audio.ts:127-145",
+    "src/game/game.ts:2414-2422"
+   ],
+   "steps": [
+    "Начать игру и подождать 10 секунд, пока играет музыка.",
+    "Поставить паузу (или свернуть вкладку) на одну минуту.",
+    "Снять паузу / вернуться в вкладку."
+   ],
+   "expected": "Музыка продолжается без артефактов.",
+   "actual": "Первый же вызов updateMusic() создаёт осцилляторы на все пропущенные шаги: после 60 секунд — 386 штук за один вызов (тест A1). Слышен «взрыв» звука, на слабых устройствах — фриз. То же самое при возврате громкости музыки с нуля.",
+   "cause": "Цикл while (nextNoteTime < currentTime + 0.15) не проверяет, насколько nextNoteTime отстал, а delay = Math.max(0, t) превращает все пропущенные ноты в «сейчас».",
+   "before": "while (this.nextNoteTime < this.ctx.currentTime + 0.15) {\n  const t = this.nextNoteTime - this.ctx.currentTime;\n  // ... tone(..., Math.max(0, t), this.musicGain)\n  this.nextNoteTime += spb;\n}",
+   "fix": "Если nextNoteTime отстал больше чем на шаг — просто начать с текущего момента; добавить ограничитель числа итераций.",
+   "after": "updateMusic() {\n  if (!this.ctx || this.musicVol <= 0.001) return;\n  // Защита от «догоняния»: после паузы или свёрнутой вкладки начинаем с текущего момента\n  if (this.nextNoteTime < this.ctx.currentTime - 0.05) this.nextNoteTime = this.ctx.currentTime + 0.05;\n  let guard = 0;\n  while (this.nextNoteTime < this.ctx.currentTime + 0.15 && guard++ < 8) { /* ... */ }\n}",
+   "tests": [
+    "A1"
+   ]
+  },
+  {
+   "id": "B-23",
+   "severity": "med",
+   "category": "perf",
+   "verify": [
+    "code"
+   ],
+   "title": "Любое движение ползунка настроек перекомпилирует все шейдеры сцены",
+   "summary": "applySettings() вызывается при каждом onChange любого ползунка и помечает needsUpdate = true все материалы сцены, даже если изменились чувствительность мыши или громкость.",
+   "files": [
+    "src/game/game.ts:2115-2123",
+    "src/App.tsx:83"
+   ],
+   "steps": [
+    "Esc → settings.",
+    "Несколько секунд двигать ползунок «Mouse sensitivity» или «Music volume».",
+    "Вернуться в игру."
+   ],
+   "expected": "Настройки применяются без фризов.",
+   "actual": "На каждое движение ползунка Three.js перекомпилирует программы шейдеров для всех материалов (включая варианты для теней): заметные фризы, рост памяти под шейдерные кэши.",
+   "cause": "Одна функция на все настройки; traverse + needsUpdate выполняется всегда.",
+   "before": "this.scene.traverse((o) => { const m = (o as THREE.Mesh).material as THREE.Material | undefined; if (m) m.needsUpdate = true; });",
+   "fix": "Разделить применение настроек на аудио, масштаб рендера и тени; обходить сцену только при переключении теней.",
+   "after": "applyAudio() { const s = this.save.settings; audio.setVolumes(s.sfx, s.music); }\napplyVideo(prev: Settings) {\n  const s = this.save.settings;\n  this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5) * s.scale);\n  if (prev.shadows !== s.shadows) {\n    this.renderer.shadowMap.enabled = s.shadows; this.sun.castShadow = s.shadows;\n    this.scene.traverse((o) => { const m = (o as THREE.Mesh).material as THREE.Material | undefined; if (m) m.needsUpdate = true; });\n  }\n  this.resize();\n}"
+  },
+  {
+   "id": "B-24",
+   "severity": "low",
+   "category": "perf",
+   "verify": [
+    "code"
+   ],
+   "title": "HUD перерисовывается целиком 12,5 раза в секунду вместе с полноэкранным градиентом скорости",
+   "summary": "setInterval(80 мс) создаёт новый объект hud и обновляет всё дерево HUD — диалоги, ленты, панели. Слои «speed lines» — это repeating-conic-gradient на весь экран с углом, зависящим от performance.now().",
+   "files": [
+    "src/components/HUD.tsx:17-27",
+    "src/components/HUD.tsx:41-47"
+   ],
+   "steps": [
+    "Разогнаться выше 210 км/ч (h.speed > 50).",
+    "Сравнить время кадра с включёнными и выключенными линиями скорости (React DevTools Profiler)."
+   ],
+   "expected": "HUD стоит не больше 1–2 мс кадра.",
+   "actual": "Ре-рендер всего дерева HUD каждые 80 мс и перерисовка полноэкранного conic-gradient с новым углом на каждом обновлении.",
+   "cause": "Одно состояние на весь HUD; анимация через inline-style вместо CSS keyframes.",
+   "before": "setH({ ...game.hud, emeralds: [...game.hud.emeralds] });",
+   "fix": "Линии скорости — CSS-анимация поворота на статичном градиенте; HUD разбить на мемоизированные блоки, часто обновлять только спидометр, кольца и boost.",
+   "after": "/* index.css: анимация без участия React */\n@keyframes rays { to { transform: rotate(360deg); } }\n.speed-rays { background: repeating-conic-gradient(from 0deg, transparent 0deg 5deg, rgba(220,245,255,.45) 5.4deg 6deg); animation: rays 4s linear infinite; }\n// HUD: React.memo для диалога, лент и панелей; отдельное состояние для спидометра с обновлением 10 Гц"
+  },
+  {
+   "id": "B-25",
+   "severity": "low",
+   "category": "perf",
+   "verify": [
+    "code"
+   ],
+   "title": "Весь мир строится синхронно одним блоком: экран загрузки замирает; сборка — один файл на 1.42 MB",
+   "summary": "buildLayout, buildWorld, buildEntities и buildMapImage (65 000 вызовов heightAt) выполняются в одном setTimeout(50). CSS-анимация загрузки при этом стоит. three.js и игра инлайнятся в один HTML — до загрузки файла не показывается ничего.",
+   "files": [
+    "src/game/game.ts:1942-2093",
+    "src/App.tsx:46-60",
+    "vite.config.ts"
+   ],
+   "steps": [
+    "Открыть игру на слабом устройстве или с медленным процессором.",
+    "Следить за экраном «Building Emerald Plains Zone...»."
+   ],
+   "expected": "Индикатор двигается, видны этапы загрузки.",
+   "actual": "Индикатор замирает на всё время построения мира; этапы не подписаны.",
+   "cause": "Синхронное построение без передачи управления браузеру; vite-plugin-singlefile.",
+   "fix": "Разбить построение на этапы с yield между ними и показывать имя этапа; рассмотреть отдельный чанк для three.js.",
+   "after": "const stages: [string, () => void][] = [[\n  [\"Разметка зоны\", () => buildLayout()],\n  [\"Ландшафт и декорации\", () => (this.decor = buildWorld(this.scene))],\n  [\"Объекты и персонажи\", () => this.buildEntities()],\n  [\"Карта\", () => (this.mapImg = buildMapImage(256))],\n];\nfor (const [name, run] of stages) {\n  onStage(name);\n  await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));\n  run();\n}"
+  },
+  {
+   "id": "B-26",
+   "severity": "low",
+   "category": "code",
+   "verify": [
+    "code"
+   ],
+   "title": "Мелкие дефекты кода: пустая операция в persist(), аллокация в каждом кадре, общий вектор в normalAt()",
+   "summary": "Три небольших остатка рефакторингов, которые не ломают игру, но создают мусор в кадре и ловушку для будущих правок.",
+   "files": [
+    "src/game/game.ts:2387",
+    "src/game/game.ts:6868",
+    "src/game/terrain.ts:113-116"
+   ],
+   "steps": [
+    "Просмотр кода; воспроизведение не требуется."
+   ],
+   "expected": "Чистый код без пустых операций и скрытых аллокаций.",
+   "actual": "1) persist() содержит this.save.stats.playTime += 0 — пустая операция. 2) collectRings создаёт new THREE.Vector3(0, 0, 0) каждый кадр. 3) normalAt() возвращает один и тот же временный вектор: два вызова подряд дают один и тот же объект, второй перезапишет первый.",
+   "cause": "Остатки рефакторингов.",
+   "before": "persist() { this.save.stats.playTime += 0; writeSave(this.save); }",
+   "fix": "Убрать пустую операцию, вынести константу в поле класса, вернуть из normalAt новый вектор или принимать выходной параметр.",
+   "after": "persist() { writeSave(this.save); }\n// collectRings: private static ZERO = new THREE.Vector3(0, 0, 0);\n// terrain.ts: normalAt(x: number, z: number, out = new THREE.Vector3()) { heightAt(x, z, out); return out; }"
+  },
+  {
+   "id": "B-27",
+   "severity": "low",
+   "category": "ui",
+   "verify": [
+    "code"
+   ],
+   "title": "Кнопка «Controls» на титульном экране открывает меню «PAUSED» с кнопкой Resume",
+   "summary": "До старта игры экран управления — это то же меню паузы: заголовок PAUSED, кнопка Resume и пункты «Return to Checkpoint» и «Abort Challenge» для игры, которая ещё не началась.",
+   "files": [
+    "src/App.tsx:142",
+    "src/App.tsx:156-170"
+   ],
+   "steps": [
+    "На титульном экране нажать «Controls».",
+    "Переключиться на вкладку «Menu»."
+   ],
+   "expected": "Отдельный экран управления с кнопкой «Назад» на титул.",
+   "actual": "Оверлей «PAUSED»; «Resume» запускает игру так же, как «Start Adventure».",
+   "cause": "Кнопка переводит интерфейс в состояние \"paused\" — то же, что и настоящая пауза.",
+   "before": "<button onClick={() => { setScreen(\"paused\"); setTab(\"controls\"); }}>Controls</button>",
+   "fix": "Завести отдельное состояние экрана «controls» и показывать в нём кнопку «Назад» вместо «Resume».",
+   "after": "const [screen, setScreen] = useState<\"loading\" | \"title\" | \"controls\" | \"playing\" | \"paused\">(\"loading\");\n// кнопка на титуле: setScreen(\"controls\"); setTab(\"controls\");\n// в оверлее кнопка зависит от экрана:\n{screen === \"controls\" ? <button onClick={() => setScreen(\"title\")}>Back</button> : <button onClick={resume}>Resume</button>}"
+  }
+ ],
+ "reviews": [],
+ "tests": [
+  {
+   "id": "A1",
+   "status": "FAIL",
+   "bug": "B-22",
+   "name": "Музыкальный шедулер: нет защиты от «догоняния» после паузы/свёрнутой вкладки",
+   "detail": "норма 0.4 осциллятора на вызов; после 60 с паузы — 386 осцилляторов за один вызов"
+  },
+  {
+   "id": "Ac4",
+   "status": "FAIL",
+   "bug": "B-20",
+   "name": "Дублирующиеся label опций у одного NPC",
+   "detail": "blaze|Ask her to join your run ×2, silver|Ask him to join your run ×2"
+  },
+  {
+   "id": "I1",
+   "status": "FAIL",
+   "bug": "B-07",
+   "name": "Два разных инвентаря по умолчанию",
+   "detail": "defaultInv()={rings:0,chilidog:0,parts:0,gem:0} против defaultSocial().inv={parts:3,chilidog:1,flower:1}"
+  },
+  {
+   "id": "Q2",
+   "status": "FAIL",
+   "bug": "B-19",
+   "name": "Текст шага квеста указывает на другой регион, чем проверяется",
+   "detail": "q_silver: «Visit the Sky Spire anomaly» → проверяет «Windy Mesas»"
+  },
+  {
+   "id": "S10",
+   "status": "FAIL",
+   "bug": "B-12",
+   "name": "save.emeralds никогда не становится true → титул/Progress вечно показывают 0/7",
+   "detail": "все 7 изумрудов в банке → титул «Emeralds 0/7»; Zone completion ≤ 88%"
+  },
+  {
+   "id": "S11",
+   "status": "FAIL",
+   "bug": "B-06",
+   "name": "writeSave молча глотает ошибку квоты",
+   "detail": "setItem бросил QuotaExceededError, writeSave ничего не сообщил"
+  },
+  {
+   "id": "S3a",
+   "status": "FAIL",
+   "bug": "B-02",
+   "name": "loadSave: одно битое поле → полный сброс прогресса",
+   "detail": "JSON syntax error | social.structures=5 | social.units='x' → 0 из 4 маркеров прогресса"
+  },
+  {
+   "id": "S3d",
+   "status": "FAIL",
+   "bug": "B-03",
+   "name": "Поля, пропущенные loadSave, роняют конструктор Game",
+   "detail": "filter/includes на числе бросают TypeError: buildJobs, raidFlags, carriedEmeralds, eggmanEmeralds"
+  },
+  {
+   "id": "S4",
+   "status": "FAIL",
+   "bug": "B-01",
+   "name": "importSaveText принимает битый JSON и затирает рабочий сейв",
+   "detail": "accepted=true; после импорта rings=0, quests=0"
+  },
+  {
+   "id": "S5",
+   "status": "FAIL",
+   "bug": "B-01",
+   "name": "importSaveText принимает «чужой» JSON из двух ключей",
+   "detail": "{\"emeralds\":0,\"social\":0} → true; settings.sens='fast', scale=99 не проверяются"
+  },
+  {
+   "id": "S6",
+   "status": "FAIL",
+   "bug": "B-07",
+   "name": "Пустой инвентарь наполняется стартовым набором при каждой загрузке",
+   "detail": "inv {} → {parts:3, chilidog:1, flower:1}"
+  },
+  {
+   "id": "S7",
+   "status": "FAIL",
+   "bug": "B-08",
+   "name": "Миссия «Master Thief» засчитывается по любым предметам",
+   "detail": "check=true при шести id с количеством 0 и без единого key-предмета"
+  },
+  {
+   "id": "S8",
+   "status": "FAIL",
+   "bug": "B-07",
+   "name": "invTake оставляет ключи с нулевым количеством",
+   "detail": "{parts:1} → {parts:0}: ключ остался"
+  },
+  {
+   "id": "So2",
+   "status": "FAIL",
+   "bug": "B-11",
+   "name": "Битый companion роняет меню паузы",
+   "detail": "TypeError: Cannot read properties of undefined (reading 'name')"
+  },
+  {
+   "id": "So3",
+   "status": "FAIL",
+   "bug": "B-11",
+   "name": "Битый framedForEmerald роняет getDynamicTitle",
+   "detail": "TypeError: Cannot read properties of undefined (reading 'name')"
+  },
+  {
+   "id": "So4",
+   "status": "FAIL",
+   "bug": "B-09",
+   "name": "worldEvents ограничен 25 записями → миссии могут не увидеть событие",
+   "detail": "сразу после события true; после 25 новых записей false"
+  },
+  {
+   "id": "So6",
+   "status": "FAIL",
+   "bug": "B-11",
+   "name": "Битый questsDone роняет меню паузы",
+   "detail": "s.social.questsDone.some is not a function"
+  },
+  {
+   "id": "So7",
+   "status": "FAIL",
+   "bug": "B-10",
+   "name": "Битый worldEvents роняет MISSIONS-проверки (каждый кадр в updateHud)",
+   "detail": "s.social.worldEvents.some is not a function"
+  },
+  {
+   "id": "U1",
+   "status": "FAIL",
+   "bug": "B-21",
+   "name": "fmtTime: ошибка в сотых из-за плавающей точки",
+   "detail": "0.29→28, 0.57→56, 0.58→57, 1.13→12, 1.14→13, 1.15→14"
+  },
+  {
+   "id": "S3c",
+   "status": "INFO",
+   "bug": "B-03",
+   "name": "loadSave пропускает значения неверного типа без проверки",
+   "detail": "buildJobs, raidFlags, carriedEmeralds, eggmanEmeralds, worldEvents, companion, framedForEmerald, rel.amy, inv, ghosts"
+  },
+  {
+   "id": "W2",
+   "status": "INFO",
+   "name": "Коллектиблы над водой (рельеф < 0)",
+   "detail": "3 красных кольца над озером и океаном (y ≈ 2–4) — испытания на беге по воде, не баг"
+  },
+  {
+   "id": "W3",
+   "status": "INFO",
+   "name": "Объекты высоко над рельефом (|dy| > 6)",
+   "detail": "17 красных колец на высоте 14–115 — размещены над рельсами и трамплинами, не баг"
+  },
+  {
+   "id": "Ac0",
+   "status": "PASS",
+   "name": "Паки действий загружаются и мержатся",
+   "detail": "12 паков; 663 статических действия (589 с механикой); 931 с динамическими деревьями"
+  },
+  {
+   "id": "Ac1",
+   "status": "PASS",
+   "name": "Ключи паков — валидные NPC; label/reply непустые",
+   "detail": "ok"
+  },
+  {
+   "id": "Ac2",
+   "status": "PASS",
+   "name": "Неизвестные эффект-токены (мёртвые эффекты)",
+   "detail": "не найдено"
+  },
+  {
+   "id": "Ac3",
+   "status": "PASS",
+   "name": "'@'-токен обрывает оставшиеся токены в строке эффектов",
+   "detail": "0 таких действий"
+  },
+  {
+   "id": "Ac5",
+   "status": "PASS",
+   "name": "Токены требований вне грамматики evalReq",
+   "detail": "не найдено"
+  },
+  {
+   "id": "Ac6",
+   "status": "PASS",
+   "name": "Требования ссылаются на несуществующие предметы/постройки",
+   "detail": "не найдено"
+  },
+  {
+   "id": "D1",
+   "status": "PASS",
+   "name": "Таблицы диалогов покрывают всех 12 NPC, непустые",
+   "detail": "ok"
+  },
+  {
+   "id": "D2",
+   "status": "PASS",
+   "name": "getGreeting: все NPC × состояния",
+   "detail": "ok"
+  },
+  {
+   "id": "D3",
+   "status": "PASS",
+   "name": "buildChoices: все NPC × аффинити; ключи/act уникальны",
+   "detail": "576 вариантов, проблем нет"
+  },
+  {
+   "id": "D4",
+   "status": "PASS",
+   "name": "getWorldGossip, индексы 0..400",
+   "detail": "400 ok"
+  },
+  {
+   "id": "D5",
+   "status": "PASS",
+   "name": "getCrossoverBanter: все 144 пары",
+   "detail": "144 ok"
+  },
+  {
+   "id": "G1",
+   "status": "PASS",
+   "name": "Генераторы genActs работают для всех NPC",
+   "detail": "1260 сгенерированных действий, проблем нет"
+  },
+  {
+   "id": "G2",
+   "status": "PASS",
+   "name": "genAffair не ставит пару из одного NPC; barks непустые",
+   "detail": "0 пар из одного NPC на 2000 вызовов; 55 тем (в комментарии к коду — 52)"
+  },
+  {
+   "id": "I2",
+   "status": "PASS",
+   "name": "SNAP_ABILITIES / STRUCTURES / UNITS ссылаются на известные предметы",
+   "detail": "12 NPC, 22 предмета, 12 построек, 4 юнита"
+  },
+  {
+   "id": "Q1",
+   "status": "PASS",
+   "name": "Все регионы квестов существуют в regionName()",
+   "detail": "10 регионов + Endless Ocean; пропущенных нет"
+  },
+  {
+   "id": "Q3",
+   "status": "PASS",
+   "name": "Ключи stat квестов есть в SaveData.stats; givers валидны",
+   "detail": "12 квестов, 12 NPC"
+  },
+  {
+   "id": "Q4",
+   "status": "PASS",
+   "name": "У каждого NPC ровно один квест",
+   "detail": "1,1,1,1,1,1,1,1,1,1,1,1"
+  },
+  {
+   "id": "S1",
+   "status": "PASS",
+   "name": "loadSave: пустое хранилище → сейв по умолчанию",
+   "detail": "ok"
+  },
+  {
+   "id": "S2",
+   "status": "PASS",
+   "name": "loadSave: здоровый сейв проходит запись/чтение без потерь",
+   "detail": "4 из 4 маркеров сохранены"
+  },
+  {
+   "id": "S3b",
+   "status": "PASS",
+   "name": "loadSave: теряется только само битое поле",
+   "detail": "questsDone='abc', trials=[]"
+  },
+  {
+   "id": "S9",
+   "status": "PASS",
+   "name": "«Gold Rush»: пороги совпадают с L.trials",
+   "detail": "hill:14, lake:34, ruins:20, coast:22 — расхождений нет"
+  },
+  {
+   "id": "So1",
+   "status": "PASS",
+   "name": "getDynamicTitle: все NPC × статусы",
+   "detail": "ok"
+  },
+  {
+   "id": "So5",
+   "status": "PASS",
+   "name": "MISSIONS на свежем сейве: без исключений, ничего не засчитано",
+   "detail": "54 миссии, дубликатов имён нет"
+  },
+  {
+   "id": "U2",
+   "status": "PASS",
+   "name": "fmtTime: отрицательное и NaN (см. B-21)",
+   "detail": "-1'-3\"00 | NaN'NaN\"NaN | 59'59\"99"
+  },
+  {
+   "id": "U3",
+   "status": "PASS",
+   "name": "angleDiff укладывается в [-PI, PI]",
+   "detail": "ok"
+  },
+  {
+   "id": "W1",
+   "status": "PASS",
+   "name": "Число коллектиблов в layout против размеров массивов сейва",
+   "detail": "7 изумрудов, 12 NPC, 592 кольца, 16 чекпойнтов, 4 триала, 2 блица"
+  },
+  {
+   "id": "W4",
+   "status": "PASS",
+   "name": "Триалы: медали по возрастанию, ворота есть, id уникальны",
+   "detail": "4 триала, 2 блица"
+  },
+  {
+   "id": "W5",
+   "status": "PASS",
+   "name": "Старт и алтарь на суше",
+   "detail": "start h=8.0; altar h=55.7"
+  },
+  {
+   "id": "W6",
+   "status": "PASS",
+   "name": "Точки с одинаковыми координатами",
+   "detail": "0 пересечений"
+  },
+  {
+   "id": "W7",
+   "status": "PASS",
+   "name": "Изумруды: id 0..6, имена уникальны, cond поддерживается",
+   "detail": "ok"
+  }
+ ]
+}

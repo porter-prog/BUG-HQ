@@ -1,0 +1,98 @@
+// Агент №4: независимая перепроверка B-01, B-24, B-37, B-38 и разведка новых багов.
+import { launch, open, play, lite, frames, sleep, text, KEY } from "./harness.mjs";
+import { mkdirSync } from "node:fs";
+mkdirSync("/tmp/shots4", { recursive: true });
+const browser = await launch();
+const out = (id, o) => console.log(id.padEnd(8), JSON.stringify(o));
+const click = (p, re) => p.evaluate((src) => { const b = [...document.querySelectorAll("button")].find((x) => new RegExp(src).test(x.textContent)); b?.click(); return !!b; }, re);
+async function withSave(mut) {
+  const p = await open(browser); const s = await p.evaluate(() => JSON.parse(window.__qa.game.exportSaveNow()));
+  s.settings.shadows = false; s.settings.scale = 0.3; mut(s); await p.close();
+  return open(browser, JSON.stringify(s));
+}
+let p;
+
+// ---------- B-01: своё значение колец (987), полный сброс хранилища ----------
+p = await browser.newPage(); await p.setViewport({ width: 800, height: 480 }); p.errors = [];
+await p.goto("http://localhost:4173/", { waitUntil: "domcontentloaded" });
+await p.evaluate(() => localStorage.clear()); await p.reload({ waitUntil: "domcontentloaded" });
+await p.waitForFunction(() => window.__qa?.game?.hud, { timeout: 60000 }); await play(p);
+await p.evaluate(() => { const g = window.__qa.game; g.save.stats.rings = 987; g.save.stats.badniks = 41; g.persist(); });
+const before = await p.evaluate((k) => ({ rings: window.__qa.game.save.stats.rings, badniks: window.__qa.game.save.stats.badniks, bytes: (localStorage.getItem(k) || "").length }), KEY);
+await p.keyboard.press("Escape"); await sleep(1200); await click(p, "Import Save"); await sleep(600);
+await p.type("textarea", '{"emeralds":true,"social":null}');
+await Promise.all([p.waitForNavigation({ timeout: 90000 }), click(p, "Load this save")]);
+await p.waitForFunction(() => window.__qa?.game?.hud, { timeout: 90000 }); await sleep(1200);
+out("B01", { before, after: await p.evaluate((k) => ({ rings: window.__qa?.game?.save?.stats?.rings, badniks: window.__qa?.game?.save?.stats?.badniks, stored: localStorage.getItem(k) }), KEY), visibleError: /Not a valid/.test(await text(p)) });
+await p.close();
+
+// ---------- B-24: цена HUD ----------
+p = await browser.newPage(); await p.setViewport({ width: 800, height: 600 }); await p.goto("http://localhost:4173/", { waitUntil: "domcontentloaded" });
+await p.evaluate(() => localStorage.clear()); await p.reload({ waitUntil: "domcontentloaded" });
+await p.waitForFunction(() => window.__qa?.game?.hud, { timeout: 60000 }); await play(p); await lite(p);
+out("B24", await p.evaluate(async () => {
+  const g = window.__qa.game, nap = (ms) => new Promise((r) => setTimeout(r, ms));
+  const res = {};
+  // 1) сколько раз в секунду React перерисовывает HUD: считаем записи стиля слоя лучей и мутации всего overlay
+  const root = document.querySelector("canvas")?.closest("div.absolute"); 
+  const all = document.querySelectorAll(".pointer-events-none.absolute.inset-0"); const hud = all[all.length - 1];
+  const count = async (ms) => { let n = 0, nodes = 0; const mo = new MutationObserver((l) => { n += l.length; l.forEach((m) => { if (m.addedNodes) nodes += m.addedNodes.length; }); }); mo.observe(hud, { subtree: true, childList: true, attributes: true, characterData: true }); const f0 = g.frame, t = performance.now(); await nap(ms); mo.disconnect(); return { mutationsPerSec: +(n / ((performance.now() - t) / 1000)).toFixed(1), addedNodesPerSec: +(nodes / ((performance.now() - t) / 1000)).toFixed(1), gameFps: +((g.frame - f0) / ((performance.now() - t) / 1000)).toFixed(2) }; };
+  g.vel.set(0, 0, 0); g.boosting = false; await nap(600); res.idle = await count(4000);
+  g.p.set(150, 8, 40); g.grounded = true; g.vel.set(0, 0, 60); g.boosting = true; await nap(600); res.atSpeed = await count(4000); res.hudSpeed = +g.hud.speed.toFixed(1);
+  res.viewport = [innerWidth, innerHeight]; res.cores = navigator.hardwareConcurrency;
+  return res;
+}));
+await p.close();
+
+// ---------- B-37: вентилятор, 30 и 144 Гц, строго N кадров ----------
+for (const fps of [30, 60, 144]) {
+  p = await open(browser); await play(p); await lite(p);
+  out("B37@" + fps, await p.evaluate(async (f) => {
+    const g = window.__qa.game;
+    if (g.raf) cancelAnimationFrame(g.raf);
+    g.input.keys.clear(); g.invuln = 1000;
+    const fan = g.fanObjs[0];
+    g.p.set(fan.x, fan.y + 1, fan.z); g.vel.set(0, 0, 0); g.grounded = false; g.state = "normal"; g.stomping = false;
+    let start = null, end = null, vy0 = null;
+    for (let i = 0; i < f; i++) {            // ровно одна секунда кадров
+      if (i === Math.floor(f / 2)) start = { y: g.p.y, vy: g.vel.y };
+      g.fans(); g.vel.y -= 52 / f; g.p.y += g.vel.y / f; g.p.y = Math.max(g.p.y, fan.y + 0.5);
+      if (i === Math.floor(f / 2)) vy0 = g.vel.y;
+      if (i === Math.floor(f / 2) + 1) end = { y: g.p.y, vy: g.vel.y };
+    }
+    // прирост скорости за один кадр внутри потока
+    g.vel.y = 0; g.p.set(fan.x, fan.y + 1, fan.z); g.state = "normal"; g.fans(); const gainPerFrame = g.vel.y;
+    return { fps: f, vyAfterOneFanFrame: +gainPerFrame.toFixed(3), gainPerSecondAtThisFps: +(gainPerFrame * f).toFixed(1), fanH: fan.h, maxVy: 24 };
+  }, fps));
+  await p.close();
+}
+
+// ---------- B-38: предметы в состоянии смерти и других состояниях ----------
+p = await withSave((s) => { s.social.inv = { shield: 1, shoes: 1, invinc: 1, boosttank: 1, chilidog: 1, cookie: 1 }; });
+await play(p); await lite(p); await frames(p, 3);
+out("B38", await p.evaluate(() => {
+  const g = window.__qa.game, res = {};
+  const snap = () => ({ shield: g.shield, shoes: g.shoes, invinc: g.invinc, boost: Math.round(g.boost), invuln: g.invuln });
+  const inv0 = { ...g.save.social.inv };
+  g.rings = 0; g.invuln = 0; g.shield = false; g.state = "normal"; g.hurt(g.p.clone());
+  res.afterHurt = { state: g.state, deadT: g.deadT };
+  g.useItem("shield"); g.useItem("shoes"); g.useItem("invinc"); g.useItem("boosttank"); g.useItem("chilidog"); g.useItem("cookie");
+  res.whileDead = { invBefore: inv0, invAfter: { ...g.save.social.inv }, effects: snap(), state: g.state };
+  g.respawn();
+  res.afterRespawn = { effects: snap(), inv: { ...g.save.social.inv } };
+  // полёт на Tornado
+  res.flightGate = String(g.useItem).match(/if \(([^)]*)\) return/)?.[1];
+  return res;
+}));
+await p.close();
+
+// ---------- разведка: мастерская Тейлза и кража изумрудов из банка ----------
+p = await withSave((s) => { s.social.bankEmeralds = [0, 1, 2]; s.social.structSeq = 2; s.social.structures = [{ id: 1, kind: "workshop", owner: "tails", x: 30, y: 8, z: 30, hp: 180, built: true, tier: 2 }]; s.social.raidFlags = [...s.social.raidFlags, "mig:emeraldBank"]; s.save = 1; });
+await play(p); await lite(p); await frames(p, 3);
+out("Xbank", await p.evaluate(() => {
+  const g = window.__qa.game, soc = g.save.social;
+  const sh = g.shrineEms.map((o) => o.visible);
+  return { bank: [...soc.bankEmeralds], shrineGemsVisible: sh.filter(Boolean).length, workshop: g.structs.map((s) => s.s.kind + ":" + s.s.owner).join(","), hasOwnHouse: g.structs.some((s) => s.s.kind === "house" && s.s.owner === "tails") };
+}));
+await p.close();
+await browser.close();

@@ -1,0 +1,45 @@
+import { launch, open, play, lite, frames, sleep, text } from "./harness.mjs";
+const browser = await launch();
+const out = (id, o) => console.log(id.padEnd(6), JSON.stringify(o));
+const fresh = async () => { const p = await open(browser); await play(p); await lite(p); await frames(p, 5); return p; };
+// --- новый баг: Tool Kit ремонтирует вражеские постройки ---
+let p = await fresh();
+out("T37", await p.evaluate(async () => {
+  const g = window.__qa.game, nap = (ms) => new Promise((r) => setTimeout(r, ms));
+  window.__qa.build("base", "eggman");
+  const st = g.structs.find((x) => x.s.kind === "base");
+  if (!st) return { built: false };
+  st.s.hp = 60; st.s.built = true;
+  g.giveItem("tool", 1);
+  g.p.set(st.s.x + 4, st.s.y + 1, st.s.z + 4); g.vel.set(0, 0, 0); g.grounded = true;
+  await nap(200);
+  const before = { hp: st.s.hp, tool: g.itemCount("tool"), owner: st.s.owner, hostile: !!g.su && true };
+  g.useItem("tool");
+  return { found: true, owner: st.s.owner, before, afterHp: st.s.hp, toolAfter: g.itemCount("tool"), toast: g.toasts.slice(-1)[0]?.text };
+}));
+await p.close();
+// --- вентилятор: прибавка к скорости за КАДР, а не за секунду ---
+p = await fresh();
+out("T36", await p.evaluate(async () => {
+  const g = window.__qa.game, nap = (ms) => new Promise((r) => setTimeout(r, ms));
+  const f = g.fanObjs[0];
+  g.p.set(f.x, f.y + 1, f.z); g.vel.set(0, 0, 0); g.grounded = false; g.state = "normal";
+  let maxRisePerFrame = 0, prevY = g.vel.y, n = 0, t0 = performance.now(), y0 = g.p.y;
+  for (let i = 0; i < 30; i++) { await nap(50); n++; const dy = g.vel.y - prevY; if (dy > maxRisePerFrame) maxRisePerFrame = dy; prevY = g.vel.y; g.p.set(f.x, f.y + 1, f.z); g.vel.y = Math.max(g.vel.y, 0); }
+  return { fanH: f.h, maxRisePerFrameKmh: +(maxRisePerFrame * 4.2).toFixed(1), frames: n };
+}));
+await p.close();
+// --- B-37 также: лечение СВОЕЙ постройки тем же инструментом (контроль) ---
+// --- новые кандидаты: использование расходников, когда Соник мёртв ---
+p = await fresh();
+out("T38", await p.evaluate(async () => {
+  const g = window.__qa.game, nap = (ms) => new Promise((r) => setTimeout(r, ms));
+  g.giveItem("shield", 1);
+  g.rings = 0; g.invuln = 0;
+  g.hurt(g.p.clone());            // 0 колец → state = dead
+  const dead = g.state === "dead";
+  const had = g.itemCount("shield");
+  g.useItem("shield");
+  return { dead, shieldBefore: had, shieldUsedWhileDead: g.itemCount("shield") === had - 1, shieldActive: g.shield, stateAfter: g.state };
+}));
+await browser.close();

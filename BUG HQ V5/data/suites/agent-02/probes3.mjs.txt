@@ -1,0 +1,15 @@
+import { launch, open, play, lite, frames } from "./harness.mjs";
+const browser = await launch();
+const fresh = async () => { const p = await open(browser); await play(p); await lite(p); await frames(p, 5); return p; };
+let p = await fresh();
+await p.evaluate(() => window.__qa.tp(60, 40)); await frames(p, 10);
+await p.keyboard.down("KeyW"); await p.keyboard.down("ShiftLeft"); await frames(p, 8);
+await p.evaluate(() => { const g = window.__qa.game; const t = g.ents.find((e) => e.npcId === "tails"); t.pos.set(g.p.x + 3, g.p.y + 1, g.p.z); t.obj.position.set(g.p.x + 3, g.p.y, g.p.z); g.openDialog(t); });
+const a = await p.evaluate(() => ({ boosting: window.__qa.game.boosting, open: !!window.__qa.game.dialog }));
+await p.keyboard.up("ShiftLeft"); await p.keyboard.up("KeyW"); await frames(p, 5);
+console.log("Ndlg", JSON.stringify(a), JSON.stringify(await p.evaluate(() => { const g = window.__qa.game; return { dialogOpen: !!g.dialog, shiftHeld: g.input.held.boost, boosting: g.boosting, speedKmh: Math.round(Math.hypot(g.vel.x, g.vel.z) * 4.2), gauge: Math.round(g.boost), distToTails: g.dialog ? Math.round(g.dialog.npc.pos.distanceTo(g.p)) : null }; })));
+await p.close(); p = await fresh();
+await p.evaluate(() => { const g = window.__qa.game; const e = g.ents.find((x) => x.kind === "emerald" && x.id === 0); e.alive = true; e.obj.visible = true; e.pos.set(-430, -1.6, 100); e.obj.position.copy(e.pos); g.p.set(-430, 0.1, 100); g.vel.set(40, 0, 0); g.grounded = true; });
+await frames(p, 2);
+console.log("B05w", await p.evaluate(() => JSON.stringify({ pickedFromWaterSurface: window.__qa.game.save.social.carriedEmeralds.includes(0) })));
+await browser.close();

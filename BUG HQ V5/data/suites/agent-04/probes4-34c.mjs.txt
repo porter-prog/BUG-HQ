@@ -1,0 +1,28 @@
+// Агент №4, B-34: настоящий цикл игры (requestAnimationFrame) с потолком частоты кадров; замеры по настенным часам.
+import { launch, open, play, lite, frames, sleep } from "./harness.mjs";
+const browser = await launch();
+const out = (id, o) => console.log(id.padEnd(8), JSON.stringify(o));
+async function run(fps) {
+  const p = await open(browser);
+  const r = await p.evaluate(async (f) => {
+    const nap = (ms) => new Promise((r) => setTimeout(r, ms));
+    // Потолок FPS: оборачиваем rAF до запуска игры.
+    const raf = window.requestAnimationFrame.bind(window); let last = 0;
+    window.requestAnimationFrame = (cb) => raf((t) => { if (t - last >= 1000 / f - 0.5 || f >= 60) { last = t; cb(t); } else window.requestAnimationFrame(cb); });
+    const g = window.__qa.game;
+    [...document.querySelectorAll("button")].find((b) => /ADVENTURE/.test(b.textContent))?.click(); await nap(800);
+    g.save.settings.shadows = false; g.save.settings.scale = 0.2; g.applySettings();
+    g.render = () => {}; g.animateWorld = () => {}; g.animateSonic = () => {}; g.updateCamera = () => {}; g.updateParticles = () => {}; g.drawMinimap = () => {}; g.updatePrompts = () => {};
+    await nap(300);
+    g.input.keys.clear(); g.input.held.boost = false; g.boosting = false; g.super = false;
+    g.p.set(150, 8, 40); g.vel.set(0, 0, 0); g.grounded = true; g.state = "normal"; g.invuln = 1000;
+    g.save.stats.distance = 0; g.shoes = 20; g.rings = 30; g.super = true; g.superDrain = 0; g.save.stats.playTime = 0;
+    const f0 = g.frame, x0 = g.p.x; g.input.keys.add("KeyD");
+    const t0 = performance.now(); await nap(3000); const wall = (performance.now() - t0) / 1000;
+    g.input.keys.delete("KeyD");
+    return { fpsCap: f, wallSec: +wall.toFixed(2), frames: g.frame - f0, fpsReal: +((g.frame - f0) / wall).toFixed(1), kmhShown: Math.round(g.hud.speed * 4.2), xMoved: +(g.p.x - x0).toFixed(1), distanceStat: +g.save.stats.distance.toFixed(1), playTime: +g.save.stats.playTime.toFixed(2), superRingsLost: 30 - g.rings, shoesLeft: +g.shoes.toFixed(2) };
+  }, fps);
+  await p.close(); return r;
+}
+for (const f of [60, 30, 15, 8]) out("B34rAF", await run(f));
+await browser.close();

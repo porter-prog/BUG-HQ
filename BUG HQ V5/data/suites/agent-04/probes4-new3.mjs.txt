@@ -1,0 +1,83 @@
+// Агент №4: подтверждение новых багов на живой игре.
+import { launch, open, play, lite, frames, sleep } from "./harness.mjs";
+import { mkdirSync } from "node:fs";
+mkdirSync("/tmp/shots4", { recursive: true });
+const browser = await launch();
+const out = (id, o) => console.log(id.padEnd(8), JSON.stringify(o));
+const fresh = async () => { const p = await open(browser); await play(p); await lite(p); await frames(p, 3); return p; };
+async function withSave(mut) {
+  const p = await fresh(); const s = await p.evaluate(() => JSON.parse(window.__qa.game.exportSaveNow())); await p.close();
+  s.settings.shadows = false; s.settings.scale = 0.3; mut(s);
+  const q = await open(browser, JSON.stringify(s)); await play(q); await lite(q); await frames(q, 3); return q;
+}
+let p;
+
+// ---------- X15: вражеские турели стреляют по Сонику даже в союзе с Эггманом ----------
+p = await fresh();
+out("X15", await p.evaluate(() => {
+  const g = window.__qa.game, soc = g.save.social;
+  soc.lowProfile = false;
+  window.__qa.build("turret", "eggman"); const turret = g.structs[g.structs.length - 1];
+  turret.s.x = 200; turret.s.z = 200; turret.s.y = Math.max(10, turret.s.y); turret.obj.position.set(200, turret.s.y, 200); turret.s.built = true; turret.s.hp = 70;
+  const run = (label) => { g.p.set(230, turret.s.y, 200); g.vel.set(0, 0, 0); g.grounded = true; g.input.keys.clear(); g.rings = 30; g.invuln = 0; g.state = "normal"; g.frame = 0; let shots = 0; const h0 = g.hurt; let hurts = 0; g.hurt = function (...a) { hurts++; return h0.apply(this, a); };
+    for (let i = 0; i < 400; i++) { g.frame++; g.updateStructures(1 / 60); if (i < 150) g.updateShots(1 / 60); shots = Math.max(shots, g.turretShots.length); }
+    g.hurt = h0; return { label, warState: soc.warState, faction: soc.faction, turretShotsSpawned: shots, ringsAfter: g.rings, hurtCalls: hurts }; };
+  soc.faction = "hero"; const a = run("hero, war");
+  soc.faction = "eggman"; soc.warState = "war"; const b = run("eggman ally, war");
+  return { a, b };
+}));
+await p.close();
+
+// ---------- X16: союз с Эггманом — удары по его постройкам, юнитам и по нему самому не отличаются от вражды ----------
+p = await fresh();
+out("X16", await p.evaluate(() => {
+  const g = window.__qa.game, soc = g.save.social;
+  soc.lowProfile = false;
+  const make = (kind, owner, x, z) => { window.__qa.build(kind, owner); const st = g.structs[g.structs.length - 1]; st.s.x = x; st.s.z = z; st.obj.position.x = x; st.obj.position.z = z; st.s.y = Math.max(10, st.s.y); st.s.built = true; return st; };
+  const base = make("base", "eggman", 200, 200);
+  const npc = g.ents.find((e) => e.npcId === "eggman"); npc.alive = true; npc.pos.set(150, 9, 200); npc.obj.position.set(150, 8, 200);
+  g.save.social.faction = "eggman"; g.save.social.eggmanRank = 3; g.save.social.rel.eggman.affinity = 90; g.save.social.rel.eggman.status = "ally"; g.save.social.companion = "eggman";
+  const rep0 = soc.reputation, aff0 = soc.rel.eggman.affinity;
+  g.save.social.units.push({ id: 9001, kind: "eggmobile", owner: "eggman", x: 120, y: 10, z: 200, hp: 90, target: "none", targetStruct: null });
+  // 1) постройка
+  for (let i = 0; i < 30; i++) { g.p.set(base.s.x + 2, base.s.y + 1, base.s.z + 2); g.vel.set(30, 0, 0); g.ball = true; g.strikeCooldown = 0; g.playerStrikes(0.05); }
+  g.ball = false;
+  const r1 = { baseStanding: g.structs.includes(base), repDelta: soc.reputation - rep0, eggmanAffinityDelta: soc.rel.eggman.affinity - aff0, worldEvent: soc.worldEvents[0] };
+  // 2) свой юнит
+  const u = soc.units.find((x) => x.id === 9001); const rep1 = soc.reputation;
+  for (let i = 0; i < 10 && soc.units.includes(u); i++) { g.p.set(u.x + 1, u.y + 1, u.z + 1); g.vel.set(30, 0, 0); g.ball = true; g.strikeCooldown = 0; g.playerStrikes(0.05); }
+  g.ball = false;
+  const r2 = { unitAlive: soc.units.includes(u), repDelta: soc.reputation - rep1, eggmanAffinity: soc.rel.eggman.affinity };
+  // 3) сам союзник
+  g.invuln = 1000; const hp0 = npc.hp;
+  for (let i = 0; i < 6; i++) { g.p.set(npc.pos.x + 0.5, npc.pos.y, npc.pos.z + 0.5); g.prevP.copy(g.p); g.ball = true; npc.cd = 0; g.touches(); }
+  g.ball = false;
+  return { faction: soc.faction, status: soc.rel.eggman.status, structure: r1, unit: r2, eggman: { dueling: npc.dueling, hpBefore: hp0, hpNow: npc.hp, bark: npc.bark, companionCleared: soc.companion } };
+}));
+await p.close();
+
+// ---------- X17: структура миссии «Machine Breaker» после репликации мира и контроль: «Carrier Down» ----------
+p = await withSave((s) => { s.social.worldEvents = ["Sonic demolished the Egg Turret."]; });
+out("X17", await p.evaluate(async () => { const g = window.__qa.game; await new Promise((r) => setTimeout(r, 2500)); return { machineBreaker: g.save.missions[42], stripMiner: g.save.missions[50], worldEvents: g.save.social.worldEvents.slice(0, 2) }; }));
+await p.close();
+p = await withSave((s) => { s.social.worldEvents = ["Sonic destroyed an Egg Carrier!"]; });
+out("X17c", await p.evaluate(async () => { const g = window.__qa.game; await new Promise((r) => setTimeout(r, 2500)); return { carrierDown: g.save.missions[51] }; }));
+await p.close();
+
+// ---------- X18: квест: шаги по «кольцам» засчитываются наградами, прогресс до взятия квеста не учитывается (контроль) ----------
+p = await withSave((s) => { s.stats.rings = 5000; s.social.rel.amy.affinity = 90; s.social.rel.big.affinity = 90; });
+out("X18", await p.evaluate(() => {
+  const g = window.__qa.game, soc = g.save.social; const res = { ringsStat: g.save.stats.rings };
+  soc.quest = { id: "q_big", step: 2, base: { rings: 5000 } };            // база честно записана: 5000
+  for (let i = 0; i < 60 && soc.quest; i++) g.updateQuest();
+  res.withCorrectBase_step = soc.quest ? soc.quest.step : "done";
+  // Amy: 30 колец, база честно 5000; доводим шаг
+  soc.quest = { id: "q_amy", step: 2, base: { rings: 5000 } };
+  for (let i = 0; i < 60 && soc.quest; i++) g.updateQuest();
+  res.amy_beforeReward = soc.quest ? soc.quest.step : "done";
+  soc.quest = { id: "q_big", step: 2, base: { rings: g.save.stats.rings - 25 } };   // условие уже выполнено в момент взятия шага (прогресс «до»)
+  for (let i = 0; i < 60 && soc.quest; i++) g.updateQuest();
+  res.done = [...soc.questsDone]; return res;
+}));
+await p.close();
+await browser.close();

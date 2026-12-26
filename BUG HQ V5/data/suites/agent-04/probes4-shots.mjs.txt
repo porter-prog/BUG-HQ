@@ -1,0 +1,31 @@
+import { launch, open, play, lite, frames, sleep, text } from "./harness.mjs";
+const browser = await launch();
+const out = (id, o) => console.log(id.padEnd(8), JSON.stringify(o));
+const p = await open(browser); await p.setViewport({ width: 800, height: 480 });
+await play(p); await lite(p); await frames(p, 4);
+out("S-B36", await p.evaluate(() => {
+  const g = window.__qa.game; g.save.social.lowProfile = false;
+  window.__qa.build("base", "eggman"); const base = g.structs[g.structs.length - 1];
+  base.s.x = 60; base.s.z = 60; base.s.y = 12; base.obj.position.set(60, 12, 60); base.s.built = true; base.s.hp = 150;
+  g.giveItem("tool", 1); window.__qa.tp(66, 66, undefined, 0.25, 9); g.p.y = 13; g.vel.set(0, 0, 0); g.grounded = true; g.input.keys.clear();
+  const hp0 = base.s.hp; g.useItem("tool");
+  const dir = Math.atan2(-(base.s.x - g.p.x), -(base.s.z - g.p.z));
+  g.camYaw = dir; g.camPitch = 0.22; g.camDist = 9; g.save.settings.autoCam = false; g.input.lastMouseTime = performance.now() / 1000;
+  return { hp0, hpAfter: base.s.hp, toolLeft: g.itemCount("tool"), toast: g.toasts.slice(-1)[0]?.text };
+}));
+await frames(p, 4); await sleep(300); await p.screenshot({ path: "/tmp/shots4/b36-tool-repairs-egg-base.png" });
+out("HUDfps", await p.evaluate(async () => { const g = window.__qa.game, nap = (ms) => new Promise((r) => setTimeout(r, ms)); const f0 = g.frame; await nap(4000); return { hudFpsShown: g.hud.fps, realGameFps: +((g.frame - f0) / 4).toFixed(2), frame: g.frame, lastUpdateT: Math.round(g.last), nowT: Math.round(performance.now()) }; }));
+// B-34: HUD при 5 FPS — медленный цикл игры
+const q = await open(browser); await q.setViewport({ width: 800, height: 480 });
+await play(q); await lite(q); await frames(q, 4);
+out("HUDfps5", await q.evaluate(async () => {
+  const g = window.__qa.game, nap = (ms) => new Promise((r) => setTimeout(r, ms));
+  if (g.raf) cancelAnimationFrame(g.raf); g.save.settings.scale = 0.5; g.applySettings();
+  let n = 0; const t0 = performance.now();
+  window.__iv = setInterval(() => { const now = performance.now(); g.raf = 1; const o = g.last; g.last = now - 200; const dt = Math.min(0.05, 0.2); g.last = now; try { g.update(dt); } catch (e) {} g.render(); n++; }, 200);
+  g.rings = 42; g.p.set(150, 9, 40); g.vel.set(0, 0, 0); g.grounded = true; g.input.keys.add("KeyD");
+  await nap(5000);
+  return { realFps: +(n / ((performance.now() - t0) / 1000)).toFixed(1), hudFpsShown: g.hud.fps, kmhShown: Math.round(g.hud.speed * 4.2), distanceStat: +g.save.stats.distance.toFixed(1), playTime: +g.save.stats.playTime.toFixed(2) };
+}));
+await q.screenshot({ path: "/tmp/shots4/b34-low-fps-game.png" }); await q.close();
+await browser.close();
